@@ -1,0 +1,203 @@
+name: Build & Release Android APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ['main']
+    paths:
+      - 'mobile/**'
+      - '.github/workflows/build-android-apk.yml'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-android-apk-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-android-apk:
+    if: github.event_name == 'workflow_dispatch' || !contains(github.event.head_commit.message, '[skip ci]')
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: 'npm'
+
+      - name: Setup Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: |
+            platform-tools
+            platforms;android-36
+            build-tools;36.0.0
+
+      - name: Accept Android SDK licenses & verify required SDK packages
+        run: |
+          set +o pipefail
+          yes | sdkmanager --licenses >/dev/null
+          set -o pipefail
+          sdkmanager "platforms;android-36" "build-tools;36.0.0"
+
+      - name: Install workspace dependencies
+        run: npm ci
+
+      - name: Typecheck mobile workspace
+        run: npm run typecheck:mobile
+
+      - name: Build mobile web bundle
+        run: npm run build -w mobile
+
+      - name: Sync Capacitor Android project
+        run: npm run cap:sync -w mobile
+
+      - name: Prepare Gradle wrapper for Linux
+        run: |
+          sed -i 's/\r$//' mobile/android/gradlew
+          chmod +x mobile/android/gradlew
+
+      - name: Build Android Debug APK
+        working-directory: mobile/android
+        run: ./gradlew assembleDebug --no-daemon
+
+      - name: Verify APK integrity, signature, assets & metadata
+        id: verify_apk
+        run: |
+          APK_PATH="mobile/android/app/build/outputs/apk/debug/app-debug.apk"
+          if [ ! -f "$APK_PATH" ]; then
+            echo "::error::APK not found at $APK_PATH"
+            exit 1
+          fi
+
+          SIZE_BYTES=$(stat -c%s "$APK_PATH")
+          if [ "$SIZE_BYTES" -le 1000000 ]; then
+            echo "::error::APK size ($SIZE_BYTES bytes) is unexpectedly small (<= 1000000 bytes)"
+            exit 1
+          fi
+
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          if [ -z "$SDK_ROOT" ]; then
+            echo "::error::Neither ANDROID_HOME nor ANDROID_SDK_ROOT is set"
+            exit 1
+          fi
+
+          APKSIGNER="${SDK_ROOT}/build-tools/36.0.0/apksigner"
+          if [ ! -x "$APKSIGNER" ] && [ -d "${SDK_ROOT}/build-tools" ]; then
+            APKSIGNER="$(find "${SDK_ROOT}/build-tools" -maxdepth 2 -name apksigner 2>/dev/null | sort -V | tail -n 1)"
+          fi
+          if [ -z "$APKSIGNER" ] || [ ! -x "$APKSIGNER" ]; then
+            echo "::error::apksigner executable not found under ${SDK_ROOT}/build-tools"
+            exit 1
+          fi
+          "$APKSIGNER" verify --verbose "$APK_PATH"
+
+          if ! unzip -l "$APK_PATH" | grep -q "assets/public/index.html"; then
+            echo "::error::assets/public/index.html missing from APK"
+            exit 1
+          fi
+
+          SHA256=$(sha256sum "$APK_PATH" | awk '{print $1}')
+          SIZE_MB=$(awk "BEGIN {printf \"%.2f\", $SIZE_BYTES / 1048576}")
+          BUILD_DATE=$(date -u '+%Y-%m-%d %H:%M:%S UTC')
+
+          echo "size_bytes=$SIZE_BYTES" >> "$GITHUB_OUTPUT"
+          echo "size_mb=$SIZE_MB" >> "$GITHUB_OUTPUT"
+          echo "sha256=$SHA256" >> "$GITHUB_OUTPUT"
+          echo "build_date=$BUILD_DATE" >> "$GITHUB_OUTPUT"
+
+          echo "Verified APK: ${SIZE_BYTES} bytes (${SIZE_MB} MB), SHA-256: ${SHA256}"
+
+      - name: Stage NeuroLink-Mobile.apk in releases/
+        run: |
+          mkdir -p releases
+          cp mobile/android/app/build/outputs/apk/debug/app-debug.apk releases/NeuroLink-Mobile.apk
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: NeuroLink-Mobile-APK
+          path: releases/NeuroLink-Mobile.apk
+          if-no-files-found: error
+
+      - name: Commit and push updated APK to main
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          # Restore any tracked files touched by chmod/cap:sync before commit and pull --rebase
+          git checkout -- ':!releases/NeuroLink-Mobile.apk'
+
+          if ! git diff --quiet -- releases/NeuroLink-Mobile.apk || [ -n "$(git ls-files --others --exclude-standard -- releases/NeuroLink-Mobile.apk)" ]; then
+            git add releases/NeuroLink-Mobile.apk
+            git commit -m "chore(mobile): update NeuroLink-Mobile.apk from CI [skip ci]"
+            git pull --rebase origin main
+            git push origin main
+          else
+            echo "releases/NeuroLink-Mobile.apk is unchanged; skipping commit."
+          fi
+
+      - name: Publish GitHub Release (latest)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SOURCE_SHA: ${{ github.sha }}
+          REPO_FULL_NAME: ${{ github.repository }}
+          BUILD_DATE: ${{ steps.verify_apk.outputs.build_date }}
+          SIZE_BYTES: ${{ steps.verify_apk.outputs.size_bytes }}
+          SIZE_MB: ${{ steps.verify_apk.outputs.size_mb }}
+          APK_SHA256: ${{ steps.verify_apk.outputs.sha256 }}
+        run: |
+          TARGET_SHA="$(git rev-parse HEAD)"
+          export TARGET_SHA
+
+          python3 - << 'PY'
+          import os
+          from pathlib import Path
+
+          lines = [
+              "## NeuroLink Mobile Android APK",
+              "",
+              "- **Application ID**: `vn.neurolink.eeg`",
+              f"- **Source Commit**: `{os.environ['SOURCE_SHA']}`",
+              f"- **Release Target Commit**: `{os.environ['TARGET_SHA']}`",
+              f"- **Build Date**: `{os.environ['BUILD_DATE']}`",
+              f"- **File Size**: `{os.environ['SIZE_BYTES']}` bytes ({os.environ['SIZE_MB']} MB)",
+              f"- **SHA-256**: `{os.environ['APK_SHA256']}`",
+              "",
+              "### Direct Downloads",
+              f"- Release (`latest`): https://github.com/{os.environ['REPO_FULL_NAME']}/releases/latest/download/NeuroLink-Mobile.apk",
+              f"- Raw (`main`): https://github.com/{os.environ['REPO_FULL_NAME']}/raw/main/releases/NeuroLink-Mobile.apk",
+          ]
+          Path(os.environ["RUNNER_TEMP"], "release-notes.md").write_text(
+              "\n".join(lines) + "\n", encoding="utf-8"
+          )
+          PY
+
+          if gh release view latest >/dev/null 2>&1; then
+            git tag -f latest "$TARGET_SHA"
+            git push -f origin refs/tags/latest
+            gh release upload latest releases/NeuroLink-Mobile.apk --clobber
+            gh release edit latest \
+              --title "NeuroLink Mobile (Latest)" \
+              --notes-file "$RUNNER_TEMP/release-notes.md" \
+              --latest
+          else
+            gh release create latest releases/NeuroLink-Mobile.apk \
+              --target "$TARGET_SHA" \
+              --title "NeuroLink Mobile (Latest)" \
+              --notes-file "$RUNNER_TEMP/release-notes.md" \
+              --latest
+          fi
