@@ -431,6 +431,7 @@ export const qeegApi = {
     filename: string;
     csvText: string;
     samplingRateHz?: number;
+    forceSamplingRate?: boolean;
     clinicalCategory?: import('./types').ClinicalCategory;
   }) =>
     api<import('./types').QeegAnalysisResult>('/qeeg/analyze-csv', {

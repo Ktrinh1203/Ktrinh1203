@@ -696,6 +696,85 @@ export interface QeegCaseItem {
   channelsCount: number;
 }
 
+export type QeegDataOrigin = 'SYNTHETIC_DEMO' | 'HARDWARE_SAMPLE_CSV' | 'USER_UPLOADED_CSV';
+export type QeegSamplingRateSource = 'CSV_TIMESTAMP' | 'REQUEST_PARAM' | 'CASE_METADATA';
+
+export interface QeegFilterConfig {
+  highpassHz: number;
+  lowpassHz: number;
+  notchHz: number | null;
+  notchQ: number | null;
+  filterType: string;
+  filterOrder: number;
+  reference: string;
+  physicalReference: string | null;
+  edgeTrimSec: number;
+}
+
+export interface QeegChannelQuality {
+  channel: string;
+  isRecorded: boolean;
+  rmsUv: number;
+  ptpUv: number;
+  lineNoiseRatio: number;
+  emgRatio: number;
+  lowFreqDriftRatio: number;
+  flatlineRatio: number;
+  saturationRatio: number;
+  impedanceKOhm: number | null;
+  status: 'GOOD' | 'NOISY' | 'DROPOUT' | 'SATURATED' | 'UNAVAILABLE';
+}
+
+export interface QeegSignalSegment {
+  startSec: number;
+  endSec: number;
+  channels: string[];
+  type: string;
+  labelVi: string;
+}
+
+export interface QeegSignalQuality {
+  overallScore: number;
+  overallStatus: 'GOOD' | 'DEGRADED' | 'UNRELIABLE' | 'MISSING';
+  aiSuppressedByQuality: boolean;
+  suppressionReasons: string[];
+  suppressionReasonVi?: string;
+  usableDurationSec: number;
+  totalDurationSec: number;
+  channels: QeegChannelQuality[];
+  artifactSegments: QeegSignalSegment[];
+  abnormalSegments: QeegSignalSegment[];
+}
+
+export interface QeegPsdCurve {
+  freqsHz: number[];
+  meanPowerUv2Hz: number[];
+  leftHemispherePowerUv2Hz: number[];
+  rightHemispherePowerUv2Hz: number[];
+  gammaRelRatio: number;
+  bandNormalizationBasis: string;
+}
+
+export interface QeegBsiPair {
+  pair: string;
+  leftChannel: string;
+  rightChannel: string;
+  isAvailable: boolean;
+  bsi: number;
+  pdBsi1To25Hz: number;
+  leftPower: number;
+  rightPower: number;
+  dominantSide: 'LEFT' | 'RIGHT' | 'BALANCED';
+}
+
+export interface QeegModelMetadata {
+  outputType: 'EXPERIMENTAL_HEURISTIC_SCORE' | string;
+  isCalibratedProbability: boolean;
+  validationStatus: string;
+  disclaimerVi: string;
+  semanticGroupingNoteVi: string;
+}
+
 export interface QeegTopomapNode {
   name: string;
   x: number;
@@ -703,6 +782,10 @@ export interface QeegTopomapNode {
   isPhysical: boolean;
   value: number;
   dar: number;
+  isUnavailable?: boolean;
+  isRecorded?: boolean;
+  qualityStatus?: string;
+  isInvalidQuality?: boolean;
 }
 
 export interface QeegBandPowers {
@@ -721,7 +804,7 @@ export interface QeegAnalysisResult {
   classificationTitle: string;
   trafficLight: 'green' | 'yellow' | 'red' | 'purple';
   tpaBadge: string;
-  tpaCountdownMin: number;
+  tpaCountdownMin: number | null;
   safetyStatus: string;
   decisionReason: string;
   latencyMs: number;
@@ -756,6 +839,29 @@ export interface QeegAnalysisResult {
   };
   topomap: QeegTopomapNode[];
   telemetryQr: string;
+  caseName?: string;
+  badge?: string;
+  tpaStatus?: string;
+  predictedLabelVi?: string;
+  clinicalSummaryVi?: string;
+  clinicalRecommendationVi?: string;
+  confidence?: number;
+  dataOrigin?: QeegDataOrigin;
+  isDemonstrationData?: boolean;
+  samplingRateSource?: QeegSamplingRateSource;
+  detectedSamplingRateHz?: number | null;
+  durationSec?: number;
+  usableDurationSec?: number;
+  recordedChannelCount?: number;
+  recordedChannels?: string[];
+  unavailableChannels?: string[];
+  recordingTimestamp?: string | null;
+  filterConfig?: QeegFilterConfig;
+  signalQuality?: QeegSignalQuality;
+  psdCurve?: QeegPsdCurve;
+  bsiPairs?: QeegBsiPair[];
+  pdBsi1To25Hz?: number;
+  modelMetadata?: QeegModelMetadata;
 }
 
 export interface NeuralTrainingSampleItem {

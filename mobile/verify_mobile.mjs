@@ -274,6 +274,7 @@ try {
 
   // Security invariant: unverified user redirected from /dashboard
   await page.goto(`${BASE_URL}/dashboard`, { waitUntil: 'networkidle' });
+  await page.waitForURL('**/feed', { timeout: 5000 }).catch(() => {});
   assert(page.url().endsWith('/feed'), `Unverified user redirected from /dashboard to /feed (${page.url()})`);
   await page.waitForSelector('article');
   await dismissOnboardingIfPresent(page);
@@ -379,11 +380,11 @@ try {
   await checkStoryStripUnclipped(page, 'chat-inbox-375');
   await shot(page, '14_toolbar_settled_general_375');
 
-  // 1e. EEG Tab: Waveform scrub + CSV upload + Extreme DAR format + Persistence across tab switches + Device simulate
+  // 1e. EEG Tab: 5-Tab Clinical Workstation + Waveform scrub + CSV auto-Hz + Extreme DAR + Persistence + Device simulate
   await page.click('nav[aria-label="Điều hướng chính"] a[href="/eeg"]');
   await page.waitForURL('**/eeg');
   await page.waitForSelector('svg[aria-label="Biểu đồ sóng não 6 kênh"]');
-  await page.locator('main .grid.grid-cols-3').first().waitFor({ state: 'visible', timeout: 8000 });
+  await page.locator('[role="tablist"][aria-label="Các mục đọc EEG lâm sàng"]').waitFor({ state: 'visible', timeout: 8000 });
   await checkPillTabsPadding(page, 'eeg-general-375');
   await checkNoHorizontalOverflow(page, 'eeg-general-375');
 
@@ -392,7 +393,12 @@ try {
     eegMainText.includes('6 kênh') && !/\b6ch\b/i.test(eegMainText),
     'General Mode EEG displays plain-language "6 kênh" instead of "6ch"',
   );
+  assert(
+    !/LVO Trái|Khóa tPA|Chống chỉ định tPA|ỨNG VIÊN TIÊU SỢI HUYẾT|Ngủ sâu N3|Thùy Thái dương/i.test(eegMainText),
+    'EEG screen contains zero legacy unsafe clinical labels',
+  );
 
+  // Check default Tab 2 (2. Sóng EEG) pointer scrub
   const svgBox = await page.locator('svg[aria-label="Biểu đồ sóng não 6 kênh"]').boundingBox();
   if (svgBox) {
     await page.mouse.move(svgBox.x + svgBox.width * 0.4, svgBox.y + svgBox.height * 0.5);
@@ -403,16 +409,22 @@ try {
   }
   const scrubReadout = await page.locator('text=/\\d+\\.\\d{2}s/').first().textContent().catch(() => null);
   assert(Boolean(scrubReadout), `EEG waveform pointer scrub updated timestamp readout (${scrubReadout})`);
-  const genStatText = (await page.locator('main .grid.grid-cols-3').first().textContent()) ?? '';
-  assert(
-    genStatText.includes('Chỉ số sóng chậm (DAR)') &&
-      genStatText.includes('Cân bằng 2 bán cầu (BSI)') &&
-      genStatText.includes('Nhịp thư thái (Alpha)'),
-    `General Mode EEG stat tiles use layperson Vietnamese labels with DAR/BSI/Alpha (${genStatText.trim()})`,
-  );
   await shot(page, '04_mobile_eeg_general_375');
 
-  // Upload real EEG CSV with strong delta (triggers extreme DAR -> must format cleanly & survive tab switch!)
+  // Verify Kho mẫu BottomSheet lists both groups without unsafe labels
+  await page.click('button:has-text("Kho mẫu")');
+  await page.waitForSelector('[role="dialog"]:has-text("Kho mẫu EEG")');
+  const sampleSheetText = (await page.locator('[role="dialog"]').textContent()) ?? '';
+  assert(
+    sampleSheetText.includes('Tình huống mẫu mô phỏng') &&
+      sampleSheetText.includes('Mẫu tệp phần cứng') &&
+      !/LVO Trái|Khóa tPA|Ngủ sâu N3/i.test(sampleSheetText),
+    'Kho mẫu BottomSheet shows grouped simulated & hardware cases with safe clinical labels',
+  );
+  await page.click('[role="dialog"] button[aria-label="Đóng"]');
+  await page.waitForTimeout(150);
+
+  // Upload real EEG CSV at 250 Hz -> backend auto-detects 250 Hz (no hardcoded 500 Hz!) + extreme DAR check on Tab 3
   const csvLines = ['time,F3,F4,C3,C4,O1,O2'];
   for (let i = 0; i < 600; i++) {
     const t = (i / 250).toFixed(4);
@@ -425,8 +437,24 @@ try {
     buffer: Buffer.from(csvLines.join('\n')),
   });
   await page.waitForSelector('text=CSV: mobile_verify.csv', { timeout: 8000 });
+  const csvContextLine = (await page.locator('main').textContent()) ?? '';
+  assert(
+    csvContextLine.includes('250 Hz'),
+    `CSV upload auto-detects 250 Hz from time column instead of forcing 500 Hz`,
+  );
+
+  // Switch to Tab 3 (3. QEEG) to verify DAR/BSI/Alpha + extreme DAR formatting + Topomap
+  await page.click('[role="tab"]:has-text("3. QEEG")');
+  await page.waitForSelector('#mob-sec-qeeg');
   await checkNoHorizontalOverflow(page, 'eeg-csv-extreme-dar-375');
-  const darText = await page.locator('main .grid.grid-cols-3 .font-mono').first().textContent();
+  const genStatText = (await page.locator('#mob-sec-qeeg .grid.grid-cols-3').last().textContent()) ?? '';
+  assert(
+    genStatText.includes('DAR') &&
+      genStatText.includes('BSI') &&
+      genStatText.includes('Đỉnh Alpha'),
+    `Tab 3 QEEG renders DAR / BSI / Đỉnh Alpha metrics (${genStatText.trim()})`,
+  );
+  const darText = await page.locator('#mob-sec-qeeg .grid.grid-cols-3').last().locator('.font-mono').first().textContent();
   assert(Boolean(darText && darText.length <= 6), `Extreme CSV DAR formatted compactly without overflow (${darText})`);
 
   // Switch to Thiết bị -> trigger Đo mẫu ổn định -> switch back to Phân tích -> CSV must still be active!
@@ -710,25 +738,73 @@ try {
   await proPage.click('[role="dialog"] button[aria-label="Đóng"]');
   await proPage.waitForTimeout(200);
 
-  // Pro qEEG screen + clinical labels + 2D Topomap electrode tap (F4) + Device Tab NL-CLINIC-01
+  // Pro 5-Tab Clinical qEEG Station + Topomap F4 + All 5 Tabs + 412x915 Overflow Check + Device Tab NL-CLINIC-01
   await proPage.click('nav[aria-label="Điều hướng chính"] a[href="/eeg"]');
   await proPage.waitForURL('**/eeg');
   await proPage.waitForSelector('svg[aria-label="Biểu đồ sóng não 6 đạo trình"]');
-  await proPage.waitForTimeout(550);
-  await checkNoHorizontalOverflow(proPage, 'pro-eeg-375');
-  const proStatText = (await proPage.locator('main .grid.grid-cols-3').first().textContent()) ?? '';
-  assert(
-    proStatText.includes('DAR') && proStatText.includes('BSI') && proStatText.includes('Alpha'),
-    `Pro Mode EEG retains clinical DAR/BSI/Alpha labels (${proStatText.trim()})`,
-  );
+  await proPage.waitForTimeout(400);
+  await checkNoHorizontalOverflow(proPage, 'pro-eeg-tab2-375');
   await shot(proPage, '10_mobile_pro_eeg_375');
-  await proPage.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
-  await proPage.waitForTimeout(250);
+
+  // Tab 1: Tổng quan (6-ch quality separated from Electrode Impedance)
+  await proPage.click('[role="tab"]:has-text("1. Tổng quan")');
+  await proPage.waitForSelector('#mob-sec-overview');
+  await checkNoHorizontalOverflow(proPage, 'pro-eeg-tab1-375');
+  const tab1Text = (await proPage.locator('#mob-sec-overview').textContent()) ?? '';
+  assert(
+    tab1Text.includes('Trở kháng điện cực') && tab1Text.includes('Chưa có dữ liệu'),
+    'Tab 1 Tổng quan displays separated Electrode Impedance: Chưa có dữ liệu',
+  );
+
+  // Tab 3: QEEG (Metrics + Topomap F4 tap + Metric Info BottomSheet + Advanced toggle)
+  await proPage.click('[role="tab"]:has-text("3. QEEG")');
+  await proPage.waitForSelector('#mob-sec-qeeg');
+  await checkNoHorizontalOverflow(proPage, 'pro-eeg-tab3-375');
+  const proStatText = (await proPage.locator('#mob-sec-qeeg .grid.grid-cols-3').last().textContent()) ?? '';
+  assert(
+    proStatText.includes('DAR') && proStatText.includes('BSI') && proStatText.includes('Đỉnh Alpha'),
+    `Pro Mode Tab 3 QEEG retains clinical DAR/BSI/Đỉnh Alpha labels (${proStatText.trim()})`,
+  );
   await proPage.locator('[aria-label="Điện cực F4"]').click();
   await proPage.waitForTimeout(150);
   const topoReadout = await proPage.locator('p.font-mono.text-base:text-is("F4")').isVisible();
-  assert(topoReadout, 'CompactTopomap electrode F4 tap updates readout cleanly');
+  assert(topoReadout, 'MobileScalpTopomap electrode F4 tap updates readout cleanly');
   await shot(proPage, '10b_mobile_pro_eeg_topomap_375');
+
+  // Metric info BottomSheet check
+  await proPage.click('button[aria-label="Giải thích chỉ số DAR"]');
+  await proPage.waitForSelector('[role="dialog"]:has-text("Delta/Alpha Ratio")');
+  await proPage.click('[role="dialog"] button[aria-label="Đóng"]');
+  await proPage.waitForTimeout(150);
+
+  // Tab 4: Gợi ý AI (4 calm blocks + LKW)
+  await proPage.click('[role="tab"]:has-text("4. Gợi ý AI")');
+  await proPage.waitForSelector('#mob-sec-ai');
+  await checkNoHorizontalOverflow(proPage, 'pro-eeg-tab4-375');
+  const tab4Text = (await proPage.locator('#mob-sec-ai').textContent()) ?? '';
+  assert(
+    tab4Text.includes('1. Quan sát đặc trưng EEG') &&
+      tab4Text.includes('2. Điểm mô hình thực nghiệm') &&
+      tab4Text.includes('Last Known Well'),
+    'Tab 4 Gợi ý AI renders 4 calm structured blocks and Last Known Well field',
+  );
+
+  // Tab 5: Nhận định (Empty physician review by default + confirm review)
+  await proPage.click('[role="tab"]:has-text("5. Nhận định")');
+  await proPage.waitForSelector('#mob-sec-review');
+  await checkNoHorizontalOverflow(proPage, 'pro-eeg-tab5-375');
+  const revValBefore = await proPage.locator('#mob-sec-review textarea[aria-label="Nhận định chuyên môn của Bác sĩ"]').inputValue();
+  assert(revValBefore === '', 'Tab 5 Physician interpretation textarea starts empty (never pre-filled with AI)');
+
+  // 412x915 Android viewport check across Tab 2 & Tab 3
+  await proPage.setViewportSize({ width: 412, height: 915 });
+  await proPage.click('[role="tab"]:has-text("2. Sóng EEG")');
+  await proPage.waitForTimeout(150);
+  await checkNoHorizontalOverflow(proPage, 'pro-eeg-tab2-412x915');
+  await proPage.click('[role="tab"]:has-text("3. QEEG")');
+  await proPage.waitForTimeout(150);
+  await checkNoHorizontalOverflow(proPage, 'pro-eeg-tab3-412x915');
+  await proPage.setViewportSize({ width: 375, height: 812 });
 
   // Pro Device tab showing NL-CLINIC-01
   await proPage.evaluate(() => window.scrollTo(0, 0));
