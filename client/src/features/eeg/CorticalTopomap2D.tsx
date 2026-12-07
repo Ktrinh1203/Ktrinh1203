@@ -422,7 +422,7 @@ const ElectrodeMarker = memo(function ElectrodeMarker({
   );
 });
 
-export function CorticalTopomap2D({
+function CorticalTopomap2DInner({
   nodes,
   meanBsi,
   meanDar,
@@ -968,3 +968,5 @@ export function CorticalTopomap2D({
     </div>
   );
 }
+
+export const CorticalTopomap2D = memo(CorticalTopomap2DInner);

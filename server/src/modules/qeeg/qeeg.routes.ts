@@ -25,6 +25,69 @@ export const qeegRouter = Router();
 export const MAX_CONCURRENT_QEEG_JOBS = 4;
 export const MAX_QEEG_QUEUE_SIZE = 12;
 const PYTHON_UPSTREAM_TIMEOUT_MS = 15000;
+const PYTHON_PROBE_TIMEOUT_MS = 1200;
+const PYTHON_CIRCUIT_COOLDOWN_MS = 60_000;
+const CASE_TS_CACHE_MAX_SIZE = 32;
+
+let pythonDownUntil = 0;
+const caseTsCache = new Map<string, QeegAnalysisResult>();
+
+function isNetworkOrTimeoutError(err: unknown): boolean {
+  if (!(err instanceof Error)) return false;
+  if (err.name === 'AbortError' || err.name === 'TimeoutError') return true;
+  const msg = err.message.toLowerCase();
+  if (msg.includes('fetch failed') || msg.includes('econnrefused') || msg.includes('timeout')) {
+    return true;
+  }
+  const errWithCode = err as Error & { code?: string; cause?: { code?: string } };
+  const code = errWithCode.code ?? errWithCode.cause?.code;
+  return (
+    code === 'ECONNREFUSED' ||
+    code === 'ECONNRESET' ||
+    code === 'ETIMEDOUT' ||
+    code === 'ENOTFOUND' ||
+    code === 'EHOSTUNREACH' ||
+    code === 'UND_ERR_CONNECT_TIMEOUT'
+  );
+}
+
+function analyzeCaseTsCached(params: {
+  caseId: string;
+  timeWindowSec?: number;
+  notch50Hz?: boolean;
+  fastScore?: number;
+}): (QeegAnalysisResult & { analyzedAt: string }) | null {
+  const normalizedId = resolveCaseId(params.caseId);
+  const timeWindowSec = params.timeWindowSec ?? 10;
+  const notch50Hz = params.notch50Hz ?? true;
+  const fastScoreKey = params.fastScore ?? '';
+  const cacheKey = `${normalizedId}|${timeWindowSec}|${notch50Hz}|${fastScoreKey}`;
+
+  const cached = caseTsCache.get(cacheKey);
+  if (cached) {
+    caseTsCache.delete(cacheKey);
+    caseTsCache.set(cacheKey, cached);
+    return { ...cached, analyzedAt: new Date().toISOString() };
+  }
+
+  const computed = analyzeCaseTs({
+    caseId: normalizedId,
+    timeWindowSec,
+    notch50Hz,
+  });
+  if (!computed) {
+    return null;
+  }
+
+  if (caseTsCache.size >= CASE_TS_CACHE_MAX_SIZE) {
+    const oldestKey = caseTsCache.keys().next().value;
+    if (oldestKey !== undefined) {
+      caseTsCache.delete(oldestKey);
+    }
+  }
+  caseTsCache.set(cacheKey, computed);
+  return { ...computed, analyzedAt: new Date().toISOString() };
+}
 
 let activeQeegJobs = 0;
 const qeegWaitQueue: Array<() => void> = [];
@@ -66,16 +129,27 @@ async function runWithQeegSemaphore<T>(task: () => Promise<T>): Promise<T> {
   }
 }
 
-async function proxyJson<T>(path: string, init?: RequestInit): Promise<T | null> {
+async function proxyJson<T>(
+  path: string,
+  init?: RequestInit,
+  timeoutMs = PYTHON_UPSTREAM_TIMEOUT_MS,
+): Promise<T | null> {
+  if (Date.now() < pythonDownUntil) {
+    return null;
+  }
   try {
     const base = env.QEEG_SERVICE_URL.replace(/\/+$/, '');
     const res = await fetch(`${base}${path}`, {
       ...init,
-      signal: AbortSignal.timeout(PYTHON_UPSTREAM_TIMEOUT_MS),
+      signal: AbortSignal.timeout(timeoutMs),
     });
     if (!res.ok) return null;
+    pythonDownUntil = 0;
     return (await res.json()) as T;
-  } catch {
+  } catch (err) {
+    if (isNetworkOrTimeoutError(err)) {
+      pythonDownUntil = Date.now() + PYTHON_CIRCUIT_COOLDOWN_MS;
+    }
     return null;
   }
 }
@@ -83,12 +157,16 @@ async function proxyJson<T>(path: string, init?: RequestInit): Promise<T | null>
 async function proxyBinary(
   path: string,
 ): Promise<{ status: number; buffer: Buffer; contentType: string; disposition?: string } | null> {
+  if (Date.now() < pythonDownUntil) {
+    return null;
+  }
   try {
     const base = env.QEEG_SERVICE_URL.replace(/\/+$/, '');
     const res = await fetch(`${base}${path}`, {
       signal: AbortSignal.timeout(PYTHON_UPSTREAM_TIMEOUT_MS),
     });
     if (res.status === 400 || res.status === 404) {
+      pythonDownUntil = 0;
       return {
         status: res.status,
         buffer: Buffer.alloc(0),
@@ -99,13 +177,17 @@ async function proxyBinary(
     const arrayBuf = await res.arrayBuffer();
     const buffer = Buffer.from(arrayBuf);
     if (buffer.length < 100) return null;
+    pythonDownUntil = 0;
     return {
       status: res.status,
       buffer,
       contentType: res.headers.get('content-type') || 'application/pdf',
       disposition: res.headers.get('content-disposition') || undefined,
     };
-  } catch {
+  } catch (err) {
+    if (isNetworkOrTimeoutError(err)) {
+      pythonDownUntil = Date.now() + PYTHON_CIRCUIT_COOLDOWN_MS;
+    }
     return null;
   }
 }
@@ -166,6 +248,8 @@ const saveToPlatformSchema = z.object({
 qeegRouter.get('/health', async (_req, res) => {
   const py = await proxyJson<{ status: string; engineSource?: string; categories?: string[] }>(
     '/api/qeeg/health',
+    undefined,
+    PYTHON_PROBE_TIMEOUT_MS,
   );
   if (py && py.status === 'ok') {
     res.json({
@@ -186,7 +270,11 @@ qeegRouter.get('/health', async (_req, res) => {
 });
 
 qeegRouter.get('/cases', async (_req, res) => {
-  const py = await proxyJson<{ cases?: unknown[] }>('/api/qeeg/cases');
+  const py = await proxyJson<{ cases?: unknown[] }>(
+    '/api/qeeg/cases',
+    undefined,
+    PYTHON_PROBE_TIMEOUT_MS,
+  );
   if (py && Array.isArray(py.cases) && py.cases.length > 0) {
     res.json({ cases: py.cases });
     return;
@@ -206,7 +294,7 @@ qeegRouter.post('/analyze-case', async (req, res) => {
       return { ...py, engineSource: 'python_qeeg_service' as const };
     }
 
-    const tsResult = analyzeCaseTs(input);
+    const tsResult = analyzeCaseTsCached(input);
     if (!tsResult) {
       throw badRequest(`Mã kịch bản qEEG không hợp lệ: ${input.caseId}`);
     }
@@ -269,7 +357,7 @@ qeegRouter.get('/export-pdf-summary', async (req, res) => {
       };
     }
 
-    const fallbackAnalysis = analyzeCaseTs({ caseId: normalizedId });
+    const fallbackAnalysis = analyzeCaseTsCached({ caseId: normalizedId });
     if (!fallbackAnalysis) {
       throw new AppError(
         404,

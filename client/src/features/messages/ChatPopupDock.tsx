@@ -36,7 +36,8 @@ export function ChatPopupDock() {
     queryKey: ['conversations'],
     queryFn: () => messagesApi.getConversations(),
     enabled: Boolean(user),
-    refetchInterval: isOpen ? 5000 : 15000,
+    staleTime: 30_000,
+    refetchInterval: isOpen ? 10000 : false,
   });
 
   const conversations = convData?.conversations ?? [];

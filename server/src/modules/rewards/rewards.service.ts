@@ -24,11 +24,35 @@ const ONBOARDING_GRANT_AMOUNT = 250;
 export { verifyWalletIntegrity };
 
 export async function getOrCreateUserWallet(userId: string) {
+  const existing = await prisma.creditWallet.findUnique({
+    where: { userId },
+  });
+  if (existing) {
+    return existing;
+  }
   return prisma.$transaction((tx) => lockWalletForUpdate(tx, userId));
 }
 
 export async function getUserWalletWithHistory(userId: string) {
-  const wallet = await getOrCreateUserWallet(userId);
+  const existing = await prisma.creditWallet.findUnique({
+    where: { userId },
+    include: {
+      transactions: {
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+        take: 50,
+      },
+    },
+  });
+
+  if (existing) {
+    const { transactions, ...wallet } = existing;
+    return {
+      wallet: formatFullWalletDto(wallet),
+      transactions,
+    };
+  }
+
+  const wallet = await prisma.$transaction((tx) => lockWalletForUpdate(tx, userId));
 
   const transactions = await prisma.creditTransaction.findMany({
     where: { walletId: wallet.id },

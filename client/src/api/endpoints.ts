@@ -603,9 +603,18 @@ export const neuralDbApi = {
     groundTruthLabel?: string;
     split?: string;
     verifiedOnly?: boolean;
+    compact?: boolean;
   }) =>
     api<{ samples: import('./types').NeuralTrainingSampleItem[] }>('/neural-db/samples', {
-      query,
+      query: query
+        ? {
+            clinicalCategory: query.clinicalCategory,
+            groundTruthLabel: query.groundTruthLabel,
+            split: query.split,
+            verifiedOnly: query.verifiedOnly,
+            compact: query.compact ? 1 : undefined,
+          }
+        : undefined,
     }),
   createSample: (body: {
     datasetId?: string;

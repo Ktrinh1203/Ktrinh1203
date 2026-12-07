@@ -1,4 +1,4 @@
-import { Suspense, lazy, useEffect } from 'react';
+import { Suspense, lazy } from 'react';
 import { Navigate, Route, Routes } from 'react-router';
 import { AppShell } from './components/layout/AppShell';
 import {
@@ -69,28 +69,6 @@ function RouteFallback() {
 }
 
 export function App() {
-  useEffect(() => {
-    const preloadPrimaryRoutes = () => {
-      void loadFeedPage();
-      void loadEEGHubPage();
-      void loadConsultationsPage();
-      void loadMyHealthPage();
-    };
-
-    const w = window as Window & {
-      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
-      cancelIdleCallback?: (id: number) => void;
-    };
-
-    if (typeof w.requestIdleCallback === 'function') {
-      const idleId = w.requestIdleCallback(preloadPrimaryRoutes, { timeout: 2500 });
-      return () => w.cancelIdleCallback?.(idleId);
-    }
-
-    const timerId = window.setTimeout(preloadPrimaryRoutes, 1200);
-    return () => window.clearTimeout(timerId);
-  }, []);
-
   return (
     <Suspense fallback={<RouteFallback />}>
       <Routes>

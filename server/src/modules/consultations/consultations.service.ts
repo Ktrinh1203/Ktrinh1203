@@ -2,7 +2,11 @@ import type { ClinicalCategory, ConsultationStatus, Prisma } from '@prisma/clien
 import { prisma } from '../../lib/prisma.js';
 import { AppError, badRequest, forbidden, notFound } from '../../lib/errors.js';
 import { assertVerifiedProfessional } from '../contributions/contributions.service.js';
-import { formatNeuralSample, neuralSampleInclude } from '../neural-db/neural-db.service.js';
+import {
+  formatNeuralSample,
+  neuralSampleCompactSelect,
+  neuralSampleInclude,
+} from '../neural-db/neural-db.service.js';
 import {
   appendChainedLedgerEntry,
   computeInternalSpendDeduction,
@@ -27,9 +31,22 @@ const ticketInclude = {
   },
 } satisfies Prisma.ConsultationTicketInclude;
 
-type TicketRow = Prisma.ConsultationTicketGetPayload<{ include: typeof ticketInclude }>;
+const ticketListInclude = {
+  requester: { select: userSummarySelect },
+  claimedBy: { select: userSummarySelect },
+  neuralSample: { select: neuralSampleCompactSelect },
+  replies: {
+    orderBy: { createdAt: 'asc' as const },
+    include: {
+      responder: { select: userSummarySelect },
+    },
+  },
+} satisfies Prisma.ConsultationTicketInclude;
 
-function formatTicket(ticket: TicketRow) {
+type TicketRow = Prisma.ConsultationTicketGetPayload<{ include: typeof ticketInclude }>;
+type TicketListRow = Prisma.ConsultationTicketGetPayload<{ include: typeof ticketListInclude }>;
+
+function formatTicket(ticket: TicketRow | TicketListRow) {
   return {
     id: ticket.id,
     requesterId: ticket.requesterId,
@@ -125,7 +142,7 @@ export async function listConsultations(
     where,
     orderBy: [{ urgentRedFlag: 'desc' }, { createdAt: 'desc' }],
     take: 80,
-    include: ticketInclude,
+    include: ticketListInclude,
   });
 
   return rows.map(formatTicket);

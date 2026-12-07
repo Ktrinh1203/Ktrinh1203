@@ -7,6 +7,34 @@ import tailwindcss from '@tailwindcss/vite';
 export default defineConfig({
   base: process.env.VITE_BASE_PATH || '/',
   plugins: [react(), tailwindcss()],
+  build: {
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (!id.includes('node_modules')) return;
+          const normalized = id.replace(/\\/g, '/');
+          if (
+            normalized.includes('/node_modules/react/') ||
+            normalized.includes('/node_modules/react-dom/') ||
+            normalized.includes('/node_modules/react-router/') ||
+            normalized.includes('/node_modules/react-router-dom/') ||
+            normalized.includes('/node_modules/scheduler/')
+          ) {
+            return 'react-vendor';
+          }
+          if (
+            normalized.includes('/node_modules/@tanstack/react-query/') ||
+            normalized.includes('/node_modules/@tanstack/query-core/')
+          ) {
+            return 'query-vendor';
+          }
+          if (normalized.includes('/node_modules/lucide-react/')) {
+            return 'icons-vendor';
+          }
+        },
+      },
+    },
+  },
   server: {
     host: true,
     port: 5173,

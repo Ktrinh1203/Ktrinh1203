@@ -18,9 +18,44 @@ export const neuralSampleInclude = {
   verifiedBy: { select: userSummarySelect },
 } satisfies Prisma.NeuralTrainingSampleInclude;
 
+export const neuralSampleCompactSelect = {
+  id: true,
+  datasetId: true,
+  uploaderId: true,
+  subjectCode: true,
+  clinicalCategory: true,
+  groundTruthLabel: true,
+  split: true,
+  samplingRateHz: true,
+  channelsCount: true,
+  montage: true,
+  signalQualityScore: true,
+  dar: true,
+  bsi: true,
+  tar: true,
+  pri: true,
+  wpli: true,
+  tpaLockoutTriggered: true,
+  spectralBandsJson: true,
+  verifiedById: true,
+  deidentifiedConfirmed: true,
+  createdAt: true,
+  uploader: { select: userSummarySelect },
+  verifiedBy: { select: userSummarySelect },
+} satisfies Prisma.NeuralTrainingSampleSelect;
+
+type NeuralSampleCompactRow = Prisma.NeuralTrainingSampleGetPayload<{
+  select: typeof neuralSampleCompactSelect;
+}>;
+
 type NeuralSampleRow = Prisma.NeuralTrainingSampleGetPayload<{
   include: typeof neuralSampleInclude;
 }>;
+
+type NeuralSampleFormattableRow = NeuralSampleCompactRow & {
+  featureVectorJson?: string | null;
+  waveformPreviewJson?: string | null;
+};
 
 function safeJsonParse<T>(raw: string, fallback: T): T {
   try {
@@ -30,7 +65,7 @@ function safeJsonParse<T>(raw: string, fallback: T): T {
   }
 }
 
-export function formatNeuralSample(row: NeuralSampleRow) {
+export function formatNeuralSample(row: NeuralSampleRow | NeuralSampleFormattableRow) {
   return {
     id: row.id,
     datasetId: row.datasetId,
@@ -55,12 +90,20 @@ export function formatNeuralSample(row: NeuralSampleRow) {
       alpha: 0.25,
       beta: 0.25,
     }),
-    featureVector: safeJsonParse<number[]>(row.featureVectorJson, []),
-    waveformPreview: safeJsonParse(row.waveformPreviewJson, {
-      time: [] as number[],
-      channels: [] as string[],
-      filtered: {} as Record<string, number[]>,
-    }),
+    featureVector: row.featureVectorJson
+      ? safeJsonParse<number[]>(row.featureVectorJson, [])
+      : [],
+    waveformPreview: row.waveformPreviewJson
+      ? safeJsonParse(row.waveformPreviewJson, {
+          time: [] as number[],
+          channels: [] as string[],
+          filtered: {} as Record<string, number[]>,
+        })
+      : {
+          time: [] as number[],
+          channels: [] as string[],
+          filtered: {} as Record<string, number[]>,
+        },
     verifiedById: row.verifiedById,
     deidentifiedConfirmed: row.deidentifiedConfirmed,
     createdAt: row.createdAt,
@@ -144,18 +187,28 @@ export async function listNeuralSamples(filters: {
   groundTruthLabel?: NeuralLabel;
   split?: DatasetSplit;
   verifiedOnly?: boolean;
+  compact?: boolean;
 }) {
-  const rows = await prisma.neuralTrainingSample.findMany({
-    where: {
-      ...(filters.clinicalCategory ? { clinicalCategory: filters.clinicalCategory } : {}),
-      ...(filters.groundTruthLabel ? { groundTruthLabel: filters.groundTruthLabel } : {}),
-      ...(filters.split ? { split: filters.split } : {}),
-      ...(filters.verifiedOnly ? { verifiedById: { not: null } } : {}),
-    },
-    orderBy: { createdAt: 'desc' },
-    take: 100,
-    include: neuralSampleInclude,
-  });
+  const where: Prisma.NeuralTrainingSampleWhereInput = {
+    ...(filters.clinicalCategory ? { clinicalCategory: filters.clinicalCategory } : {}),
+    ...(filters.groundTruthLabel ? { groundTruthLabel: filters.groundTruthLabel } : {}),
+    ...(filters.split ? { split: filters.split } : {}),
+    ...(filters.verifiedOnly ? { verifiedById: { not: null } } : {}),
+  };
+
+  const rows = filters.compact
+    ? await prisma.neuralTrainingSample.findMany({
+        where,
+        orderBy: { createdAt: 'desc' },
+        take: 100,
+        select: neuralSampleCompactSelect,
+      })
+    : await prisma.neuralTrainingSample.findMany({
+        where,
+        orderBy: { createdAt: 'desc' },
+        take: 100,
+        include: neuralSampleInclude,
+      });
 
   return rows.map(formatNeuralSample);
 }

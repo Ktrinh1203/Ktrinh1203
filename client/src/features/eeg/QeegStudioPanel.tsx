@@ -1,4 +1,5 @@
 import {
+  memo,
   useCallback,
   useEffect,
   useMemo,
@@ -1192,6 +1193,571 @@ function openClinicalEegReportWindow(params: {
 }
 
 // ---------------------------------------------------------------------------
+// Module-level StrictMode In-Flight Deduplication for POST /api/qeeg/analyze-case
+// ---------------------------------------------------------------------------
+
+const ANALYZE_CASE_SETTLE_TTL_MS = 800;
+const analyzeCaseInFlightCache = new Map<
+  string,
+  { promise: Promise<QeegAnalysisResponse>; settledAt: number | null }
+>();
+
+function analyzeCaseDeduplicated(payload: {
+  caseId: string;
+  timeWindowSec: number;
+  notch50Hz: boolean;
+  fastScore: number;
+}): Promise<QeegAnalysisResponse> {
+  const key = `${payload.caseId}|${payload.timeWindowSec}|${payload.notch50Hz}|${payload.fastScore}`;
+  const now = Date.now();
+  const existing = analyzeCaseInFlightCache.get(key);
+  if (
+    existing &&
+    (existing.settledAt === null || now - existing.settledAt < ANALYZE_CASE_SETTLE_TTL_MS)
+  ) {
+    return existing.promise;
+  }
+
+  const entry: { promise: Promise<QeegAnalysisResponse>; settledAt: number | null } = {
+    promise: null as unknown as Promise<QeegAnalysisResponse>,
+    settledAt: null,
+  };
+
+  const promise = qeegApi.analyzeCase(payload).then(
+    (res) => {
+      entry.settledAt = Date.now();
+      setTimeout(() => {
+        if (analyzeCaseInFlightCache.get(key) === entry) {
+          analyzeCaseInFlightCache.delete(key);
+        }
+      }, ANALYZE_CASE_SETTLE_TTL_MS);
+      return res;
+    },
+    (err) => {
+      if (analyzeCaseInFlightCache.get(key) === entry) {
+        analyzeCaseInFlightCache.delete(key);
+      }
+      throw err;
+    },
+  );
+
+  entry.promise = promise;
+  analyzeCaseInFlightCache.set(key, entry);
+  return promise;
+}
+
+// ---------------------------------------------------------------------------
+// Memoized Tab 5: Physician Review & Report Panel (zero parent re-render on typing)
+// ---------------------------------------------------------------------------
+
+interface PhysicianReviewDraft {
+  backgroundAndFindings: string;
+  artifactAndTechnicalLimits: string;
+  conclusionAndPlan: string;
+  confirmedAt: string | null;
+}
+
+interface PhysicianReviewPanelProps {
+  caseId: string;
+  reviewState: PhysicianReviewState;
+  reviewFeedback: { tone: 'success' | 'error'; text: string } | null;
+  allAnnotations: PhysicianAnnotationItem[];
+  selectedInterval: BrainWaveformInterval | null;
+  aiSuppressedByQuality: boolean;
+  hasValidChannels: boolean;
+  patternObservation: string;
+  meanDar: number;
+  meanBsi: number;
+  alphaPeakHz: number;
+  userDisplayName: string;
+  userUsername?: string;
+  isVerifiedReviewer: boolean;
+  isProfessional: boolean;
+  savedDatasetId: string | null;
+  showReviewPanel: boolean;
+  onToggleReviewPanel: () => void;
+  showAdditionalReviewFields: boolean;
+  onToggleAdditionalReviewFields: () => void;
+  focusReviewTick: number;
+  onAddAnnotationClick: () => void;
+  onJumpToWaveformSegment: (interval: BrainWaveformInterval) => void;
+  onDeletePhysicianAnnotation: (annId: string) => void;
+  onSyncReviewDraft: (draft: PhysicianReviewDraft) => void;
+  onConfirmPhysicianReview: (draft: PhysicianReviewDraft) => void;
+  onOpenSaveModal: (draft: PhysicianReviewDraft) => void;
+  onExportClinicalReport: (draft: PhysicianReviewDraft) => void;
+  persistReviewForCase: (caseId: string, nextState: PhysicianReviewState) => void;
+  flushDraftRef: React.MutableRefObject<(() => PhysicianReviewDraft | null) | null>;
+}
+
+const PhysicianReviewPanel = memo(function PhysicianReviewPanel({
+  caseId,
+  reviewState,
+  reviewFeedback,
+  allAnnotations,
+  selectedInterval,
+  aiSuppressedByQuality,
+  hasValidChannels,
+  patternObservation,
+  meanDar,
+  meanBsi,
+  alphaPeakHz,
+  userDisplayName,
+  userUsername,
+  isVerifiedReviewer,
+  isProfessional,
+  savedDatasetId,
+  showReviewPanel,
+  onToggleReviewPanel,
+  showAdditionalReviewFields,
+  onToggleAdditionalReviewFields,
+  focusReviewTick,
+  onAddAnnotationClick,
+  onJumpToWaveformSegment,
+  onDeletePhysicianAnnotation,
+  onSyncReviewDraft,
+  onConfirmPhysicianReview,
+  onOpenSaveModal,
+  onExportClinicalReport,
+  persistReviewForCase,
+  flushDraftRef,
+}: PhysicianReviewPanelProps) {
+  const [draftBg, setDraftBg] = useState(reviewState.backgroundAndFindings);
+  const [draftArtifacts, setDraftArtifacts] = useState(reviewState.artifactAndTechnicalLimits);
+  const [draftPlan, setDraftPlan] = useState(reviewState.conclusionAndPlan);
+  const [draftConfirmedAt, setDraftConfirmedAt] = useState<string | null>(reviewState.confirmedAt);
+
+  const reviewFindingsInputRef = useRef<HTMLTextAreaElement | null>(null);
+  const debounceTimerRef = useRef<number | null>(null);
+  const dirtyRef = useRef(false);
+  const latestRef = useRef({
+    caseId,
+    reviewState,
+    draftBg,
+    draftArtifacts,
+    draftPlan,
+    draftConfirmedAt,
+  });
+  latestRef.current = {
+    caseId,
+    reviewState,
+    draftBg,
+    draftArtifacts,
+    draftPlan,
+    draftConfirmedAt,
+  };
+
+  useEffect(() => {
+    if (debounceTimerRef.current !== null) {
+      window.clearTimeout(debounceTimerRef.current);
+      debounceTimerRef.current = null;
+    }
+    dirtyRef.current = false;
+    setDraftBg(reviewState.backgroundAndFindings);
+    setDraftArtifacts(reviewState.artifactAndTechnicalLimits);
+    setDraftPlan(reviewState.conclusionAndPlan);
+    setDraftConfirmedAt(reviewState.confirmedAt);
+  }, [
+    caseId,
+    reviewState.backgroundAndFindings,
+    reviewState.artifactAndTechnicalLimits,
+    reviewState.conclusionAndPlan,
+    reviewState.confirmedAt,
+  ]);
+
+  useEffect(() => {
+    if (focusReviewTick > 0 && showReviewPanel) {
+      reviewFindingsInputRef.current?.focus();
+    }
+  }, [focusReviewTick, showReviewPanel]);
+
+  const scheduleStoragePersist = useCallback(() => {
+    if (debounceTimerRef.current !== null) {
+      window.clearTimeout(debounceTimerRef.current);
+    }
+    debounceTimerRef.current = window.setTimeout(() => {
+      debounceTimerRef.current = null;
+      const cur = latestRef.current;
+      persistReviewForCase(cur.caseId, {
+        ...cur.reviewState,
+        backgroundAndFindings: cur.draftBg,
+        artifactAndTechnicalLimits: cur.draftArtifacts,
+        conclusionAndPlan: cur.draftPlan,
+        confirmedAt: cur.draftConfirmedAt,
+      });
+    }, 400);
+  }, [persistReviewForCase]);
+
+  const flushDraftToParentAndStorage = useCallback((): PhysicianReviewDraft => {
+    if (debounceTimerRef.current !== null) {
+      window.clearTimeout(debounceTimerRef.current);
+      debounceTimerRef.current = null;
+    }
+    const cur = latestRef.current;
+    const draft: PhysicianReviewDraft = {
+      backgroundAndFindings: cur.draftBg,
+      artifactAndTechnicalLimits: cur.draftArtifacts,
+      conclusionAndPlan: cur.draftPlan,
+      confirmedAt: cur.draftConfirmedAt,
+    };
+    const changed =
+      cur.draftBg !== cur.reviewState.backgroundAndFindings ||
+      cur.draftArtifacts !== cur.reviewState.artifactAndTechnicalLimits ||
+      cur.draftPlan !== cur.reviewState.conclusionAndPlan ||
+      cur.draftConfirmedAt !== cur.reviewState.confirmedAt;
+    if (changed || dirtyRef.current) {
+      dirtyRef.current = false;
+      persistReviewForCase(cur.caseId, {
+        ...cur.reviewState,
+        ...draft,
+      });
+      onSyncReviewDraft(draft);
+    }
+    return draft;
+  }, [persistReviewForCase, onSyncReviewDraft]);
+
+  useEffect(() => {
+    flushDraftRef.current = flushDraftToParentAndStorage;
+    return () => {
+      if (flushDraftRef.current === flushDraftToParentAndStorage) {
+        flushDraftRef.current = null;
+      }
+      if (debounceTimerRef.current !== null) {
+        window.clearTimeout(debounceTimerRef.current);
+        debounceTimerRef.current = null;
+      }
+      if (dirtyRef.current) {
+        const cur = latestRef.current;
+        const draft: PhysicianReviewDraft = {
+          backgroundAndFindings: cur.draftBg,
+          artifactAndTechnicalLimits: cur.draftArtifacts,
+          conclusionAndPlan: cur.draftPlan,
+          confirmedAt: cur.draftConfirmedAt,
+        };
+        persistReviewForCase(cur.caseId, {
+          ...cur.reviewState,
+          ...draft,
+        });
+        onSyncReviewDraft(draft);
+        dirtyRef.current = false;
+      }
+    };
+  }, [flushDraftRef, flushDraftToParentAndStorage, persistReviewForCase, onSyncReviewDraft]);
+
+  return (
+    <section
+      id="sec-review"
+      role="tabpanel"
+      aria-labelledby="tab-review"
+      className="scroll-mt-14 rounded-xl border border-[#DCE6DF] bg-white overflow-hidden"
+    >
+      <button
+        type="button"
+        aria-expanded={showReviewPanel}
+        onClick={onToggleReviewPanel}
+        className="w-full px-4 py-3 bg-[#F5FAF7] border-b border-[#DCE6DF] flex items-center justify-between gap-2 text-left cursor-pointer"
+      >
+        <div className="flex flex-wrap items-center gap-2">
+          <FileText className="size-4 text-[#15803D]" aria-hidden />
+          <h2 className="text-sm font-bold text-[#141413]">
+            5. Nhận định Bác sĩ &amp; Báo cáo
+          </h2>
+          {draftConfirmedAt ? (
+            <span className="inline-flex items-center gap-1 rounded-md border border-[#BBF7D0] bg-[#ECFDF3] px-2 py-0.5 text-[10.5px] font-bold text-[#15803D]">
+              <CheckCircle2 className="size-3" aria-hidden />
+              Đã xác nhận lúc {new Date(draftConfirmedAt).toLocaleString('vi-VN')}
+            </span>
+          ) : (
+            <span className="inline-flex items-center rounded-md border border-amber-200 bg-amber-50 px-2 py-0.5 text-[10.5px] font-semibold text-amber-800">
+              Bản nháp chưa xác nhận
+            </span>
+          )}
+        </div>
+        {showReviewPanel ? (
+          <ChevronUp className="size-4 text-[#575652]" aria-hidden />
+        ) : (
+          <ChevronDown className="size-4 text-[#575652]" aria-hidden />
+        )}
+      </button>
+
+      {showReviewPanel && (
+        <div className="p-4 space-y-4 text-xs">
+          {reviewFeedback && <Alert tone={reviewFeedback.tone}>{reviewFeedback.text}</Alert>}
+
+          {/* Segment & Event Annotations Strip */}
+          <div className="space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="font-bold text-[#141413]">
+                Đoạn sóng &amp; Sự kiện đánh dấu ({allAnnotations.length})
+              </h3>
+              <button
+                type="button"
+                onClick={onAddAnnotationClick}
+                className="text-[11px] font-semibold text-[#15803D] hover:underline cursor-pointer"
+              >
+                + Thêm đánh dấu
+              </button>
+            </div>
+
+            {allAnnotations.length === 0 ? (
+              <p className="text-[11px] text-[#6E6D68]">
+                Chưa có đoạn sóng nào được đánh dấu. Kéo chọn trên biểu đồ sóng ở mục 2 hoặc bấm &ldquo;+ Thêm đánh dấu&rdquo;.
+              </p>
+            ) : (
+              <div className="flex flex-wrap gap-1.5">
+                {allAnnotations.map((ann) => {
+                  const isSelected =
+                    selectedInterval?.startSec === ann.startSec &&
+                    selectedInterval?.endSec === ann.endSec;
+                  return (
+                    <div
+                      key={ann.id}
+                      className={cn(
+                        'inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] transition-colors',
+                        isSelected
+                          ? 'border-[#16A34A] bg-[#ECFDF3] text-[#141413]'
+                          : 'border-[#DCE6DF] bg-[#F5FAF7] text-[#262624]',
+                      )}
+                    >
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onJumpToWaveformSegment({
+                            startSec: ann.startSec,
+                            endSec: ann.endSec,
+                          })
+                        }
+                        title="Bấm để chuyển sang sóng EEG và soi đoạn này"
+                        className="text-left hover:underline cursor-pointer"
+                      >
+                        <span className="font-mono font-bold">
+                          {ann.startSec.toFixed(1)}–{ann.endSec.toFixed(1)}s
+                        </span>{' '}
+                        <span className="text-[#575652]">
+                          ({ann.channels?.join(', ') || 'Toàn bộ'})
+                        </span>
+                        : <span className="font-medium">{ann.label}</span>
+                      </button>
+                      {ann.source === 'physician' && (
+                        <button
+                          type="button"
+                          aria-label={`Xóa đánh dấu ${ann.label}`}
+                          onClick={() => onDeletePhysicianAnnotation(ann.id)}
+                          className="text-[#6E6D68] hover:text-red-700 cursor-pointer"
+                        >
+                          <Trash2 className="size-3" aria-hidden />
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          {/* Strict Separation: Read-only Automated Summary vs Physician Interpretation */}
+          <div className="grid gap-4 lg:grid-cols-12 items-start">
+            {/* Left: Compact Read-Only Automated System Summary */}
+            <div className="lg:col-span-5 rounded-xl border border-slate-200 bg-slate-50 p-3.5 space-y-2">
+              <div className="flex items-center justify-between gap-2 border-b border-slate-200 pb-1.5">
+                <span className="font-bold text-slate-800">
+                  Tóm tắt tự động từ hệ thống (Chỉ đọc — Chưa xác thực)
+                </span>
+              </div>
+              <ul className="space-y-1.5 text-[11.5px] text-slate-700 list-disc pl-4">
+                <li>
+                  <strong>
+                    {aiSuppressedByQuality ? 'Lỗi chất lượng kỹ thuật:' : 'Quan sát mẫu:'}
+                  </strong>{' '}
+                  {patternObservation}
+                </li>
+                <li>
+                  <strong>QEEG:</strong>{' '}
+                  {aiSuppressedByQuality && !hasValidChannels ? (
+                    <span className="font-mono text-amber-800 font-semibold">
+                      N/A — Tín hiệu hỏng
+                    </span>
+                  ) : (
+                    <>
+                      DAR <span className="font-mono">{meanDar.toFixed(2)}</span> ·
+                      BSI <span className="font-mono">{meanBsi.toFixed(3)}</span> ·
+                      Alpha{' '}
+                      <span className="font-mono">
+                        {alphaPeakHz > 0 ? `${alphaPeakHz.toFixed(1)} Hz` : 'N/A'}
+                      </span>
+                      {aiSuppressedByQuality && (
+                        <span className="ml-1 font-semibold text-amber-800">(Không tin cậy)</span>
+                      )}
+                    </>
+                  )}
+                </li>
+                <li className="text-slate-500">
+                  Chỉ số hỗ trợ tính toán — Không phải chẩn đoán y khoa và không thay thế đánh giá bác sĩ.
+                </li>
+              </ul>
+            </div>
+
+            {/* Right: Physician-Confirmed Interpretation (Never pre-filled!) */}
+            <div className="lg:col-span-7 rounded-xl border border-[#16A34A]/60 bg-white p-3.5 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#DCE6DF] pb-1.5">
+                <span className="font-bold text-[#15803D]">
+                  Nhận định chuyên môn của Bác sĩ (Physician-Confirmed Interpretation)
+                </span>
+                <button
+                  type="button"
+                  onClick={onToggleAdditionalReviewFields}
+                  className="text-[11px] font-semibold text-[#15803D] hover:underline cursor-pointer"
+                >
+                  {showAdditionalReviewFields
+                    ? 'Thu gọn ghi chú phụ'
+                    : 'Thêm ghi chú nhiễu & Đề xuất theo dõi'}
+                </button>
+              </div>
+
+              <div className="space-y-1">
+                <label htmlFor="rev-bg-findings" className="font-semibold text-[#141413] block">
+                  Nhận định lâm sàng &amp; Mô tả điện não
+                </label>
+                <Textarea
+                  ref={reviewFindingsInputRef}
+                  id="rev-bg-findings"
+                  rows={3}
+                  value={draftBg}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    dirtyRef.current = true;
+                    latestRef.current.draftBg = val;
+                    latestRef.current.draftConfirmedAt = null;
+                    setDraftBg(val);
+                    setDraftConfirmedAt(null);
+                    scheduleStoragePersist();
+                  }}
+                  onBlur={() => flushDraftToParentAndStorage()}
+                  placeholder="Bác sĩ tự mô tả nhịp nền, đáp ứng Alpha, sóng chậm hoặc hoạt động bất thường..."
+                  className="bg-white text-xs"
+                />
+              </div>
+
+              {showAdditionalReviewFields && (
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <div className="space-y-1">
+                    <label htmlFor="rev-artifacts" className="font-semibold text-[#141413] block">
+                      Đánh giá nhiễu &amp; giới hạn kỹ thuật (6 kênh)
+                    </label>
+                    <Textarea
+                      id="rev-artifacts"
+                      rows={2}
+                      value={draftArtifacts}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        dirtyRef.current = true;
+                        latestRef.current.draftArtifacts = val;
+                        latestRef.current.draftConfirmedAt = null;
+                        setDraftArtifacts(val);
+                        setDraftConfirmedAt(null);
+                        scheduleStoragePersist();
+                      }}
+                      onBlur={() => flushDraftToParentAndStorage()}
+                      placeholder="Nhiễu EMG, 50 Hz, chớp mắt, thiếu kênh T3/T4/P3/P4..."
+                      className="bg-white text-xs"
+                    />
+                  </div>
+
+                  <div className="space-y-1">
+                    <label htmlFor="rev-conclusion" className="font-semibold text-[#141413] block">
+                      Kết luận &amp; Đề xuất theo dõi
+                    </label>
+                    <Textarea
+                      id="rev-conclusion"
+                      rows={2}
+                      value={draftPlan}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        dirtyRef.current = true;
+                        latestRef.current.draftPlan = val;
+                        latestRef.current.draftConfirmedAt = null;
+                        setDraftPlan(val);
+                        setDraftConfirmedAt(null);
+                        scheduleStoragePersist();
+                      }}
+                      onBlur={() => flushDraftToParentAndStorage()}
+                      placeholder="Đề xuất CT/MRI, EEG chuẩn 10–20 hoặc theo dõi tiếp theo..."
+                      className="bg-white text-xs"
+                    />
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* Final Action & Signature Bar */}
+          <div className="pt-3 border-t border-[#DCE6DF] flex flex-wrap items-center justify-between gap-3">
+            <div className="text-[11px] text-[#575652]">
+              <div>
+                <strong className="text-[#141413]">
+                  {userDisplayName}
+                </strong>
+                {userUsername ? ` (@${userUsername})` : ''}
+                {(isVerifiedReviewer || isProfessional) && (
+                  <span className="ml-1.5 inline-flex items-center rounded bg-[#ECFDF3] border border-[#BBF7D0] px-1.5 py-0.5 text-[10px] font-semibold text-[#15803D]">
+                    Chuyên gia đã xác minh
+                  </span>
+                )}
+              </div>
+              <div className="font-mono text-[10.5px] text-[#6E6D68]">
+                {draftConfirmedAt
+                  ? `Đã xác nhận lúc: ${new Date(draftConfirmedAt).toLocaleString('vi-VN')}`
+                  : 'Chưa ký xác nhận'}
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                type="button"
+                size="sm"
+                variant="primary"
+                onClick={() => {
+                  const draft = flushDraftToParentAndStorage();
+                  onConfirmPhysicianReview(draft);
+                }}
+                icon={<CheckCircle2 className="size-3.5" aria-hidden />}
+              >
+                Xác nhận nhận định
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() => {
+                  const draft = flushDraftToParentAndStorage();
+                  onOpenSaveModal(draft);
+                }}
+                className="border-[#DCE6DF]"
+              >
+                {savedDatasetId ? 'Đã lưu ✓' : 'Lưu bản ghi'}
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() => {
+                  const draft = flushDraftToParentAndStorage();
+                  onExportClinicalReport(draft);
+                }}
+                className="border-[#DCE6DF]"
+                icon={<FileDown className="size-3.5 text-[#15803D]" aria-hidden />}
+              >
+                Xuất báo cáo (In / PDF)
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
+    </section>
+  );
+});
+
+// ---------------------------------------------------------------------------
 // Main QeegStudioPanel
 // ---------------------------------------------------------------------------
 
@@ -1308,8 +1874,9 @@ export function QeegStudioPanel({
   const tabBarRef = useRef<HTMLDivElement | null>(null);
   const waveformSvgRef = useRef<SVGSVGElement | null>(null);
   const waveformContainerRef = useRef<HTMLDivElement | null>(null);
-  const reviewSectionRef = useRef<HTMLDivElement | null>(null);
-  const reviewFindingsInputRef = useRef<HTMLTextAreaElement | null>(null);
+  const flushReviewDraftRef = useRef<(() => PhysicianReviewDraft | null) | null>(null);
+  const reviewStateRef = useRef(reviewState);
+  reviewStateRef.current = reviewState;
 
   const casesQuery = useQuery({
     queryKey: ['qeeg-cases'],
@@ -1373,7 +1940,7 @@ export function QeegStudioPanel({
       timeWindowSec: number;
       notch50Hz: boolean;
       fastScore: number;
-    }) => qeegApi.analyzeCase(payload),
+    }) => analyzeCaseDeduplicated(payload),
     onSuccess: (res) => {
       setAnalysis(res);
       setAnalysisError(null);
@@ -1452,8 +2019,9 @@ export function QeegStudioPanel({
   const saveToPlatformMutation = useMutation({
     mutationFn: () => {
       if (!analysis) throw new Error('Chưa có kết quả phân tích để lưu.');
-      const confirmedPhysicianSummary = reviewState.confirmedAt
-        ? `[Nhận định Bác sĩ xác nhận ${new Date(reviewState.confirmedAt).toLocaleString('vi-VN')}] ${reviewState.backgroundAndFindings} | ${reviewState.conclusionAndPlan}`
+      const curReview = reviewStateRef.current;
+      const confirmedPhysicianSummary = curReview.confirmedAt
+        ? `[Nhận định Bác sĩ xác nhận ${new Date(curReview.confirmedAt).toLocaleString('vi-VN')}] ${curReview.backgroundAndFindings} | ${curReview.conclusionAndPlan}`
         : undefined;
       return qeegApi.saveToPlatform({
         title: saveTitle.trim(),
@@ -1604,15 +2172,22 @@ export function QeegStudioPanel({
     e.target.value = '';
   };
 
-  const handleOpenSaveModal = () => {
-    setSaveFeedback(null);
-    if (reviewState.confirmedAt && !saveNote.trim()) {
-      setSaveNote(
-        `[BS ${reviewState.confirmedByName ?? user?.displayName ?? 'Chuyên gia'} xác nhận] ${reviewState.backgroundAndFindings.trim()} — ${reviewState.conclusionAndPlan.trim()}`.trim(),
-      );
-    }
-    setShowSaveModal(true);
-  };
+  const handleOpenSaveModal = useCallback(
+    (draft?: PhysicianReviewDraft) => {
+      setSaveFeedback(null);
+      const pendingDraft = draft ?? flushReviewDraftRef.current?.() ?? null;
+      const curReview = pendingDraft
+        ? { ...reviewStateRef.current, ...pendingDraft }
+        : reviewStateRef.current;
+      if (curReview.confirmedAt && !saveNote.trim()) {
+        setSaveNote(
+          `[BS ${curReview.confirmedByName ?? user?.displayName ?? 'Chuyên gia'} xác nhận] ${curReview.backgroundAndFindings.trim()} — ${curReview.conclusionAndPlan.trim()}`.trim(),
+        );
+      }
+      setShowSaveModal(true);
+    },
+    [saveNote, user],
+  );
 
   const handleSaveSubmit = (e: FormEvent) => {
     e.preventDefault();
@@ -1711,32 +2286,6 @@ export function QeegStudioPanel({
       qualityAssessment.channels,
     );
 
-    const systemAnnotations: PhysicianAnnotationItem[] = [
-      ...(analysis.signalQuality?.abnormalSegments ?? []).map((s, idx) => ({
-        id: `sys-abn-${idx}`,
-        startSec: s.startSec,
-        endSec: s.endSec,
-        kind: 'ABNORMAL' as const,
-        channels: s.channels,
-        label: s.labelVi || s.type,
-        source: 'system' as const,
-      })),
-      ...(analysis.signalQuality?.artifactSegments ?? []).map((s, idx) => ({
-        id: `sys-art-${idx}`,
-        startSec: s.startSec,
-        endSec: s.endSec,
-        kind: 'ARTIFACT' as const,
-        channels: s.channels,
-        label: s.labelVi || s.type,
-        source: 'system' as const,
-      })),
-    ];
-
-    const allAnnotations: PhysicianAnnotationItem[] = [
-      ...systemAnnotations,
-      ...reviewState.annotations,
-    ];
-
     const alphaBandLowOrMasked =
       analysis.bandPowers.alpha < 0.2 || analysis.bandPowers.delta > 0.5;
 
@@ -1759,7 +2308,6 @@ export function QeegStudioPanel({
       psdData,
       bsiPairs,
       patternPresentation,
-      allAnnotations,
       alphaBandLowOrMasked,
       isVerifiedReviewer,
     };
@@ -1770,9 +2318,63 @@ export function QeegStudioPanel({
     waveformMode,
     notch50Hz,
     isProfessional,
-    reviewState.annotations,
     user,
   ]);
+
+  const recordedChannels = useMemo(
+    () => derivedContext?.recordedChannels ?? [],
+    [derivedContext],
+  );
+
+  const channelQuality = useMemo(
+    () => derivedContext?.qualityAssessment.channels ?? [],
+    [derivedContext],
+  );
+
+  const channelStatuses = useMemo(() => {
+    const map: Record<string, string> = {};
+    for (const c of channelQuality) {
+      map[c.channel.toUpperCase()] = c.status;
+    }
+    return map;
+  }, [channelQuality]);
+
+  const allAnnotations = useMemo<PhysicianAnnotationItem[]>(() => {
+    if (!analysis) return [];
+    const systemAnnotations: PhysicianAnnotationItem[] = [
+      ...(analysis.signalQuality?.abnormalSegments ?? []).map((s, idx) => ({
+        id: `sys-abn-${idx}`,
+        startSec: s.startSec,
+        endSec: s.endSec,
+        kind: 'ABNORMAL' as const,
+        channels: s.channels,
+        label: s.labelVi || s.type,
+        source: 'system' as const,
+      })),
+      ...(analysis.signalQuality?.artifactSegments ?? []).map((s, idx) => ({
+        id: `sys-art-${idx}`,
+        startSec: s.startSec,
+        endSec: s.endSec,
+        kind: 'ARTIFACT' as const,
+        channels: s.channels,
+        label: s.labelVi || s.type,
+        source: 'system' as const,
+      })),
+    ];
+    return [...systemAnnotations, ...reviewState.annotations];
+  }, [analysis, reviewState.annotations]);
+
+  const handleModeChange = useCallback((mode: TopomapMetricMode) => {
+    setTopomapMetricMode(mode);
+  }, []);
+
+  const handleSelectInterval = useCallback((interval: BrainWaveformInterval | null) => {
+    setSelectedInterval(interval);
+    if (interval) {
+      setNewAnnStartSec(interval.startSec.toFixed(2));
+      setNewAnnEndSec(interval.endSec.toFixed(2));
+    }
+  }, []);
 
   const handleAddAnnotationFromSelection = useCallback(
     (interval: BrainWaveformInterval) => {
@@ -1809,8 +2411,8 @@ export function QeegStudioPanel({
       source: 'physician',
     };
     const nextState: PhysicianReviewState = {
-      ...reviewState,
-      annotations: [...reviewState.annotations, item],
+      ...reviewStateRef.current,
+      annotations: [...reviewStateRef.current.annotations, item],
     };
     setReviewState(nextState);
     persistReviewForCase(analysis.caseId, nextState);
@@ -1819,70 +2421,109 @@ export function QeegStudioPanel({
     setShowAddAnnForm(false);
   };
 
-  const handleDeletePhysicianAnnotation = (annId: string) => {
-    if (!analysis) return;
-    const nextState: PhysicianReviewState = {
-      ...reviewState,
-      annotations: reviewState.annotations.filter((a) => a.id !== annId),
-    };
-    setReviewState(nextState);
-    persistReviewForCase(analysis.caseId, nextState);
-  };
-
-  const handleConfirmPhysicianReview = () => {
-    if (!analysis) return;
-    if (
-      reviewState.backgroundAndFindings.trim().length < 5 &&
-      reviewState.conclusionAndPlan.trim().length < 5
-    ) {
-      setReviewFeedback({
-        tone: 'error',
-        text: 'Vui lòng nhập Mô tả nền/hoạt động bất thường hoặc Kết luận lâm sàng trước khi xác nhận.',
+  const handleDeletePhysicianAnnotation = useCallback(
+    (annId: string) => {
+      if (!analysis) return;
+      setReviewState((prev) => {
+        const nextState: PhysicianReviewState = {
+          ...prev,
+          annotations: prev.annotations.filter((a) => a.id !== annId),
+        };
+        persistReviewForCase(analysis.caseId, nextState);
+        return nextState;
       });
-      return;
-    }
-    const nextState: PhysicianReviewState = {
-      ...reviewState,
-      confirmedAt: new Date().toISOString(),
-      confirmedByName: user?.displayName ?? 'Bác sĩ đọc ca',
-      confirmedByUsername: user?.username ?? 'physician',
-    };
-    setReviewState(nextState);
-    persistReviewForCase(analysis.caseId, nextState);
-    setReviewFeedback({
-      tone: 'success',
-      text: `Đã xác nhận nhận định lâm sàng lúc ${new Date(nextState.confirmedAt!).toLocaleString('vi-VN')}.`,
-    });
-  };
+    },
+    [analysis, persistReviewForCase],
+  );
 
-  const handleExportClinicalReport = () => {
-    if (!analysis || !derivedContext) return;
-    const svgEl =
-      waveformSvgRef.current ??
-      waveformContainerRef.current?.querySelector('svg') ??
-      null;
-
-    openClinicalEegReportWindow({
-      analysis,
-      subjectCode: saveSubjectCode || analysis.caseId,
-      isDemonstrationData: derivedContext.isDemonstrationData,
-      dataOriginLabel: derivedContext.dataOriginLabel,
-      recordedChannels: derivedContext.recordedChannels,
-      unavailableChannels: derivedContext.unavailableChannels,
-      totalDurationSec: derivedContext.totalDurationSec,
-      usableDurationSec: derivedContext.usableDurationSec,
-      filterDescription: derivedContext.filterDescription,
-      channelQuality: derivedContext.qualityAssessment.channels,
-      allAnnotations: derivedContext.allAnnotations,
-      bsiPairs: derivedContext.bsiPairs,
-      review: reviewState,
-      reviewerName: user?.displayName ?? 'Bác sĩ đọc ca',
-      reviewerUsername: user?.username ?? 'physician',
-      isVerifiedReviewer: derivedContext.isVerifiedReviewer,
-      svgElement: svgEl,
+  const handleSyncReviewDraft = useCallback((draft: PhysicianReviewDraft) => {
+    setReviewState((prev) => {
+      if (
+        prev.backgroundAndFindings === draft.backgroundAndFindings &&
+        prev.artifactAndTechnicalLimits === draft.artifactAndTechnicalLimits &&
+        prev.conclusionAndPlan === draft.conclusionAndPlan &&
+        prev.confirmedAt === draft.confirmedAt
+      ) {
+        return prev;
+      }
+      return {
+        ...prev,
+        backgroundAndFindings: draft.backgroundAndFindings,
+        artifactAndTechnicalLimits: draft.artifactAndTechnicalLimits,
+        conclusionAndPlan: draft.conclusionAndPlan,
+        confirmedAt: draft.confirmedAt,
+      };
     });
-    setShowMoreMenu(false);
-  };
+  }, []);
+
+  const handleConfirmPhysicianReview = useCallback(
+    (draft?: PhysicianReviewDraft) => {
+      if (!analysis) return;
+      const pendingDraft = draft ?? flushReviewDraftRef.current?.() ?? null;
+      const curReview = pendingDraft
+        ? { ...reviewStateRef.current, ...pendingDraft }
+        : reviewStateRef.current;
+      if (
+        curReview.backgroundAndFindings.trim().length < 5 &&
+        curReview.conclusionAndPlan.trim().length < 5
+      ) {
+        setReviewFeedback({
+          tone: 'error',
+          text: 'Vui lòng nhập Mô tả nền/hoạt động bất thường hoặc Kết luận lâm sàng trước khi xác nhận.',
+        });
+        return;
+      }
+      const nextState: PhysicianReviewState = {
+        ...curReview,
+        confirmedAt: new Date().toISOString(),
+        confirmedByName: user?.displayName ?? 'Bác sĩ đọc ca',
+        confirmedByUsername: user?.username ?? 'physician',
+      };
+      setReviewState(nextState);
+      persistReviewForCase(analysis.caseId, nextState);
+      setReviewFeedback({
+        tone: 'success',
+        text: `Đã xác nhận nhận định lâm sàng lúc ${new Date(nextState.confirmedAt!).toLocaleString('vi-VN')}.`,
+      });
+    },
+    [analysis, user, persistReviewForCase],
+  );
+
+  const handleExportClinicalReport = useCallback(
+    (draft?: PhysicianReviewDraft) => {
+      if (!analysis || !derivedContext) return;
+      const pendingDraft = draft ?? flushReviewDraftRef.current?.() ?? null;
+      const curReview = pendingDraft
+        ? { ...reviewStateRef.current, ...pendingDraft }
+        : reviewStateRef.current;
+      const svgEl =
+        waveformSvgRef.current ??
+        waveformContainerRef.current?.querySelector('svg') ??
+        null;
+
+      openClinicalEegReportWindow({
+        analysis,
+        subjectCode: saveSubjectCode || analysis.caseId,
+        isDemonstrationData: derivedContext.isDemonstrationData,
+        dataOriginLabel: derivedContext.dataOriginLabel,
+        recordedChannels: derivedContext.recordedChannels,
+        unavailableChannels: derivedContext.unavailableChannels,
+        totalDurationSec: derivedContext.totalDurationSec,
+        usableDurationSec: derivedContext.usableDurationSec,
+        filterDescription: derivedContext.filterDescription,
+        channelQuality: derivedContext.qualityAssessment.channels,
+        allAnnotations,
+        bsiPairs: derivedContext.bsiPairs,
+        review: curReview,
+        reviewerName: user?.displayName ?? 'Bác sĩ đọc ca',
+        reviewerUsername: user?.username ?? 'physician',
+        isVerifiedReviewer: derivedContext.isVerifiedReviewer,
+        svgElement: svgEl,
+      });
+      setShowMoreMenu(false);
+    },
+    [analysis, derivedContext, saveSubjectCode, allAnnotations, user],
+  );
 
   const toggleMetricInfo = (key: MetricDetailKey) => {
     setOpenMetricInfo((curr) => (curr === key ? null : key));
@@ -1922,12 +2563,6 @@ export function QeegStudioPanel({
     return found ? sanitizeNarrative(found.name) : 'Chọn mẫu';
   }, [cases, selectedCaseId]);
 
-  useEffect(() => {
-    if (focusReviewTick > 0) {
-      reviewFindingsInputRef.current?.focus();
-    }
-  }, [focusReviewTick, activeSection, viewAllSections]);
-
   const selectClinicalSection = useCallback(
     (tab: ClinicalSectionTab, options?: { focusReview?: boolean; forceSingleTab?: boolean }) => {
       if (options?.forceSingleTab !== false) {
@@ -1950,12 +2585,34 @@ export function QeegStudioPanel({
     [viewAllSections],
   );
 
-  const openRecordingSettingsInline = useCallback(() => {
+  const handleOpenRecordingSettings = useCallback(() => {
     setShowFilterMenu(true);
     requestAnimationFrame(() => {
       filterPanelRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
     });
   }, []);
+
+  const handleToggleReviewPanel = useCallback(() => {
+    setShowReviewPanel((v) => !v);
+  }, []);
+
+  const handleToggleAdditionalReviewFields = useCallback(() => {
+    setShowAdditionalReviewFields((v) => !v);
+  }, []);
+
+  const handleAddAnnotationClick = useCallback(() => {
+    setShowAddAnnForm(true);
+    if (viewAllSections) {
+      requestAnimationFrame(() => {
+        waveformContainerRef.current?.scrollIntoView({
+          behavior: 'smooth',
+          block: 'start',
+        });
+      });
+    } else {
+      setActiveSection('waveform');
+    }
+  }, [viewAllSections]);
 
   const handleJumpToWaveformSegment = useCallback(
     (interval: BrainWaveformInterval, openForm = false) => {
@@ -1976,10 +2633,13 @@ export function QeegStudioPanel({
     [viewAllSections],
   );
 
-  const viewerOptionalProps = {
-    hideInternalHeader: true,
-    onOpenRecordingSettings: openRecordingSettingsInline,
-  };
+  const viewerOptionalProps = useMemo(
+    () => ({
+      hideInternalHeader: true,
+      onOpenRecordingSettings: handleOpenRecordingSettings,
+    }),
+    [handleOpenRecordingSettings],
+  );
 
   return (
     <div
@@ -2180,7 +2840,7 @@ export function QeegStudioPanel({
             size="sm"
             variant="outline"
             disabled={!analysis}
-            onClick={handleOpenSaveModal}
+            onClick={() => handleOpenSaveModal()}
             className="h-8 border-[#DCE6DF] bg-white text-[#141413] px-2.5 whitespace-nowrap"
           >
             {savedDatasetId ? 'Đã lưu ✓' : 'Lưu bản ghi'}
@@ -2207,7 +2867,7 @@ export function QeegStudioPanel({
                   type="button"
                   role="menuitem"
                   disabled={!analysis}
-                  onClick={handleExportClinicalReport}
+                  onClick={() => handleExportClinicalReport()}
                   className="w-full text-left flex items-center gap-2 px-3.5 py-2 text-[#262624] hover:bg-[#F5FAF7] disabled:opacity-50"
                 >
                   <FileDown className="size-3.5 text-[#15803D]" aria-hidden />
@@ -2399,7 +3059,7 @@ export function QeegStudioPanel({
               </button>
               <button
                 type="button"
-                onClick={handleExportClinicalReport}
+                onClick={() => handleExportClinicalReport()}
                 className="inline-flex items-center gap-1 rounded-lg border border-[#DCE6DF] bg-white hover:bg-[#F5FAF7] px-2.5 py-1 text-[11.5px] font-medium text-[#141413] transition-colors cursor-pointer whitespace-nowrap"
               >
                 <FileDown className="size-3.5 text-[#15803D]" aria-hidden />
@@ -2839,23 +3499,17 @@ export function QeegStudioPanel({
               waveforms={analysis.waveforms}
               samplingRateHz={analysis.samplingRateHz}
               isProfessional={isProfessional}
-              title={`Sóng điện não ${derivedContext.recordedChannels.length} kênh (${analysis.samplingRateHz} Hz)`}
-              subtitle={`${derivedContext.recordedChannels.join(', ')} · ${derivedContext.filterDescription}`}
-              montageLabel={`${derivedContext.recordedChannels.length} kênh · Hệ 10–20 rút gọn`}
+              title={`Sóng điện não ${recordedChannels.length} kênh (${analysis.samplingRateHz} Hz)`}
+              subtitle={`${recordedChannels.join(', ')} · ${derivedContext.filterDescription}`}
+              montageLabel={`${recordedChannels.length} kênh · Hệ 10–20 rút gọn`}
               referenceLabel={
                 analysis.filterConfig?.reference || 'CAR (Vật lý gốc: Chưa có dữ liệu)'
               }
               filterDescription={derivedContext.filterDescription}
-              channelQuality={derivedContext.qualityAssessment.channels}
-              annotations={derivedContext.allAnnotations}
+              channelQuality={channelQuality}
+              annotations={allAnnotations}
               selectedInterval={selectedInterval}
-              onSelectInterval={(interval) => {
-                setSelectedInterval(interval);
-                if (interval) {
-                  setNewAnnStartSec(interval.startSec.toFixed(2));
-                  setNewAnnEndSec(interval.endSec.toFixed(2));
-                }
-              }}
+              onSelectInterval={handleSelectInterval}
               onAddAnnotationFromSelection={handleAddAnnotationFromSelection}
               svgRef={waveformSvgRef}
               {...viewerOptionalProps}
@@ -2966,17 +3620,12 @@ export function QeegStudioPanel({
                   meanDar={analysis.biomarkers.meanDar}
                   trafficLight={analysis.trafficLight}
                   isProfessional={isProfessional}
-                  recordedChannels={derivedContext.recordedChannels}
+                  recordedChannels={recordedChannels}
                   qualitySuppressed={derivedContext.aiSuppressedByQuality}
-                  channelStatuses={Object.fromEntries(
-                    derivedContext.qualityAssessment.channels.map((c) => [
-                      c.channel.toUpperCase(),
-                      c.status,
-                    ]),
-                  )}
+                  channelStatuses={channelStatuses}
                   defaultDisplayMode="MEASURED_6CH"
                   metricMode={topomapMetricMode}
-                  onMetricModeChange={setTopomapMetricMode}
+                  onMetricModeChange={handleModeChange}
                 />
               </div>
 
@@ -3560,320 +4209,38 @@ export function QeegStudioPanel({
           {/* KHU VỰC 5: Nhận định Bác sĩ & Báo cáo (Physician Review & Report) */}
           {/* ================================================================= */}
           {(viewAllSections || activeSection === 'review') && (
-            <section
-              id="sec-review"
-              ref={reviewSectionRef}
-              role="tabpanel"
-              aria-labelledby="tab-review"
-              className="scroll-mt-14 rounded-xl border border-[#DCE6DF] bg-white overflow-hidden"
-            >
-            <button
-              type="button"
-              aria-expanded={showReviewPanel}
-              onClick={() => setShowReviewPanel((v) => !v)}
-              className="w-full px-4 py-3 bg-[#F5FAF7] border-b border-[#DCE6DF] flex items-center justify-between gap-2 text-left cursor-pointer"
-            >
-              <div className="flex flex-wrap items-center gap-2">
-                <FileText className="size-4 text-[#15803D]" aria-hidden />
-                <h2 className="text-sm font-bold text-[#141413]">
-                  5. Nhận định Bác sĩ &amp; Báo cáo
-                </h2>
-                {reviewState.confirmedAt ? (
-                  <span className="inline-flex items-center gap-1 rounded-md border border-[#BBF7D0] bg-[#ECFDF3] px-2 py-0.5 text-[10.5px] font-bold text-[#15803D]">
-                    <CheckCircle2 className="size-3" aria-hidden />
-                    Đã xác nhận lúc {new Date(reviewState.confirmedAt).toLocaleString('vi-VN')}
-                  </span>
-                ) : (
-                  <span className="inline-flex items-center rounded-md border border-amber-200 bg-amber-50 px-2 py-0.5 text-[10.5px] font-semibold text-amber-800">
-                    Bản nháp chưa xác nhận
-                  </span>
-                )}
-              </div>
-              {showReviewPanel ? (
-                <ChevronUp className="size-4 text-[#575652]" aria-hidden />
-              ) : (
-                <ChevronDown className="size-4 text-[#575652]" aria-hidden />
-              )}
-            </button>
-
-            {showReviewPanel && (
-              <div className="p-4 space-y-4 text-xs">
-                {reviewFeedback && <Alert tone={reviewFeedback.tone}>{reviewFeedback.text}</Alert>}
-
-                {/* Segment & Event Annotations Strip */}
-                <div className="space-y-2">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <h3 className="font-bold text-[#141413]">
-                      Đoạn sóng &amp; Sự kiện đánh dấu ({derivedContext.allAnnotations.length})
-                    </h3>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setShowAddAnnForm(true);
-                        if (viewAllSections) {
-                          requestAnimationFrame(() => {
-                            waveformContainerRef.current?.scrollIntoView({
-                              behavior: 'smooth',
-                              block: 'start',
-                            });
-                          });
-                        } else {
-                          setActiveSection('waveform');
-                        }
-                      }}
-                      className="text-[11px] font-semibold text-[#15803D] hover:underline cursor-pointer"
-                    >
-                      + Thêm đánh dấu
-                    </button>
-                  </div>
-
-                  {derivedContext.allAnnotations.length === 0 ? (
-                    <p className="text-[11px] text-[#6E6D68]">
-                      Chưa có đoạn sóng nào được đánh dấu. Kéo chọn trên biểu đồ sóng ở mục 2 hoặc bấm &ldquo;+ Thêm đánh dấu&rdquo;.
-                    </p>
-                  ) : (
-                    <div className="flex flex-wrap gap-1.5">
-                      {derivedContext.allAnnotations.map((ann) => {
-                        const isSelected =
-                          selectedInterval?.startSec === ann.startSec &&
-                          selectedInterval?.endSec === ann.endSec;
-                        return (
-                          <div
-                            key={ann.id}
-                            className={cn(
-                              'inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] transition-colors',
-                              isSelected
-                                ? 'border-[#16A34A] bg-[#ECFDF3] text-[#141413]'
-                                : 'border-[#DCE6DF] bg-[#F5FAF7] text-[#262624]',
-                            )}
-                          >
-                            <button
-                              type="button"
-                              onClick={() =>
-                                handleJumpToWaveformSegment({
-                                  startSec: ann.startSec,
-                                  endSec: ann.endSec,
-                                })
-                              }
-                              title="Bấm để chuyển sang sóng EEG và soi đoạn này"
-                              className="text-left hover:underline cursor-pointer"
-                            >
-                              <span className="font-mono font-bold">
-                                {ann.startSec.toFixed(1)}–{ann.endSec.toFixed(1)}s
-                              </span>{' '}
-                              <span className="text-[#575652]">
-                                ({ann.channels?.join(', ') || 'Toàn bộ'})
-                              </span>
-                              : <span className="font-medium">{ann.label}</span>
-                            </button>
-                            {ann.source === 'physician' && (
-                              <button
-                                type="button"
-                                aria-label={`Xóa đánh dấu ${ann.label}`}
-                                onClick={() => handleDeletePhysicianAnnotation(ann.id)}
-                                className="text-[#6E6D68] hover:text-red-700 cursor-pointer"
-                              >
-                                <Trash2 className="size-3" aria-hidden />
-                              </button>
-                            )}
-                          </div>
-                        );
-                      })}
-                    </div>
-                  )}
-                </div>
-
-                {/* Strict Separation: Read-only Automated Summary vs Physician Interpretation */}
-                <div className="grid gap-4 lg:grid-cols-12 items-start">
-                  {/* Left: Compact Read-Only Automated System Summary */}
-                  <div className="lg:col-span-5 rounded-xl border border-slate-200 bg-slate-50 p-3.5 space-y-2">
-                    <div className="flex items-center justify-between gap-2 border-b border-slate-200 pb-1.5">
-                      <span className="font-bold text-slate-800">
-                        Tóm tắt tự động từ hệ thống (Chỉ đọc — Chưa xác thực)
-                      </span>
-                    </div>
-                    <ul className="space-y-1.5 text-[11.5px] text-slate-700 list-disc pl-4">
-                      <li>
-                        <strong>
-                          {derivedContext.aiSuppressedByQuality
-                            ? 'Lỗi chất lượng kỹ thuật:'
-                            : 'Quan sát mẫu:'}
-                        </strong>{' '}
-                        {derivedContext.patternPresentation.observation}
-                      </li>
-                      <li>
-                        <strong>QEEG:</strong>{' '}
-                        {derivedContext.aiSuppressedByQuality && !derivedContext.hasValidChannels ? (
-                          <span className="font-mono text-amber-800 font-semibold">
-                            N/A — Tín hiệu hỏng
-                          </span>
-                        ) : (
-                          <>
-                            DAR <span className="font-mono">{analysis.biomarkers.meanDar.toFixed(2)}</span> ·
-                            BSI <span className="font-mono">{analysis.biomarkers.meanBsi.toFixed(3)}</span> ·
-                            Alpha{' '}
-                            <span className="font-mono">
-                              {analysis.biomarkers.alphaPeakHz > 0
-                                ? `${analysis.biomarkers.alphaPeakHz.toFixed(1)} Hz`
-                                : 'N/A'}
-                            </span>
-                            {derivedContext.aiSuppressedByQuality && (
-                              <span className="ml-1 font-semibold text-amber-800">(Không tin cậy)</span>
-                            )}
-                          </>
-                        )}
-                      </li>
-                      <li className="text-slate-500">
-                        Chỉ số hỗ trợ tính toán — Không phải chẩn đoán y khoa và không thay thế đánh giá bác sĩ.
-                      </li>
-                    </ul>
-                  </div>
-
-                  {/* Right: Physician-Confirmed Interpretation (Never pre-filled!) */}
-                  <div className="lg:col-span-7 rounded-xl border border-[#16A34A]/60 bg-white p-3.5 space-y-3">
-                    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#DCE6DF] pb-1.5">
-                      <span className="font-bold text-[#15803D]">
-                        Nhận định chuyên môn của Bác sĩ (Physician-Confirmed Interpretation)
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => setShowAdditionalReviewFields((v) => !v)}
-                        className="text-[11px] font-semibold text-[#15803D] hover:underline cursor-pointer"
-                      >
-                        {showAdditionalReviewFields
-                          ? 'Thu gọn ghi chú phụ'
-                          : 'Thêm ghi chú nhiễu & Đề xuất theo dõi'}
-                      </button>
-                    </div>
-
-                    <div className="space-y-1">
-                      <label htmlFor="rev-bg-findings" className="font-semibold text-[#141413] block">
-                        Nhận định lâm sàng &amp; Mô tả điện não
-                      </label>
-                      <Textarea
-                        ref={reviewFindingsInputRef}
-                        id="rev-bg-findings"
-                        rows={3}
-                        value={reviewState.backgroundAndFindings}
-                        onChange={(e) => {
-                          const next = {
-                            ...reviewState,
-                            backgroundAndFindings: e.target.value,
-                            confirmedAt: null,
-                          };
-                          setReviewState(next);
-                          persistReviewForCase(analysis.caseId, next);
-                        }}
-                        placeholder="Bác sĩ tự mô tả nhịp nền, đáp ứng Alpha, sóng chậm hoặc hoạt động bất thường..."
-                        className="bg-white text-xs"
-                      />
-                    </div>
-
-                    {showAdditionalReviewFields && (
-                      <div className="grid gap-3 sm:grid-cols-2">
-                        <div className="space-y-1">
-                          <label htmlFor="rev-artifacts" className="font-semibold text-[#141413] block">
-                            Đánh giá nhiễu &amp; giới hạn kỹ thuật (6 kênh)
-                          </label>
-                          <Textarea
-                            id="rev-artifacts"
-                            rows={2}
-                            value={reviewState.artifactAndTechnicalLimits}
-                            onChange={(e) => {
-                              const next = {
-                                ...reviewState,
-                                artifactAndTechnicalLimits: e.target.value,
-                                confirmedAt: null,
-                              };
-                              setReviewState(next);
-                              persistReviewForCase(analysis.caseId, next);
-                            }}
-                            placeholder="Nhiễu EMG, 50 Hz, chớp mắt, thiếu kênh T3/T4/P3/P4..."
-                            className="bg-white text-xs"
-                          />
-                        </div>
-
-                        <div className="space-y-1">
-                          <label htmlFor="rev-conclusion" className="font-semibold text-[#141413] block">
-                            Kết luận &amp; Đề xuất theo dõi
-                          </label>
-                          <Textarea
-                            id="rev-conclusion"
-                            rows={2}
-                            value={reviewState.conclusionAndPlan}
-                            onChange={(e) => {
-                              const next = {
-                                ...reviewState,
-                                conclusionAndPlan: e.target.value,
-                                confirmedAt: null,
-                              };
-                              setReviewState(next);
-                              persistReviewForCase(analysis.caseId, next);
-                            }}
-                            placeholder="Đề xuất CT/MRI, EEG chuẩn 10–20 hoặc theo dõi tiếp theo..."
-                            className="bg-white text-xs"
-                          />
-                        </div>
-                      </div>
-                    )}
-                  </div>
-                </div>
-
-                {/* Final Action & Signature Bar */}
-                <div className="pt-3 border-t border-[#DCE6DF] flex flex-wrap items-center justify-between gap-3">
-                  <div className="text-[11px] text-[#575652]">
-                    <div>
-                      <strong className="text-[#141413]">
-                        {user?.displayName || 'BS. CKII Nguyễn Văn Minh'}
-                      </strong>
-                      {user?.username ? ` (@${user.username})` : ''}
-                      {(derivedContext.isVerifiedReviewer || isProfessional) && (
-                        <span className="ml-1.5 inline-flex items-center rounded bg-[#ECFDF3] border border-[#BBF7D0] px-1.5 py-0.5 text-[10px] font-semibold text-[#15803D]">
-                          Chuyên gia đã xác minh
-                        </span>
-                      )}
-                    </div>
-                    <div className="font-mono text-[10.5px] text-[#6E6D68]">
-                      {reviewState.confirmedAt
-                        ? `Đã xác nhận lúc: ${new Date(reviewState.confirmedAt).toLocaleString('vi-VN')}`
-                        : 'Chưa ký xác nhận'}
-                    </div>
-                  </div>
-
-                  <div className="flex flex-wrap items-center gap-2">
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="primary"
-                      onClick={handleConfirmPhysicianReview}
-                      icon={<CheckCircle2 className="size-3.5" aria-hidden />}
-                    >
-                      Xác nhận nhận định
-                    </Button>
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="outline"
-                      onClick={handleOpenSaveModal}
-                      className="border-[#DCE6DF]"
-                    >
-                      {savedDatasetId ? 'Đã lưu ✓' : 'Lưu bản ghi'}
-                    </Button>
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="outline"
-                      onClick={handleExportClinicalReport}
-                      className="border-[#DCE6DF]"
-                      icon={<FileDown className="size-3.5 text-[#15803D]" aria-hidden />}
-                    >
-                      Xuất báo cáo (In / PDF)
-                    </Button>
-                  </div>
-                </div>
-              </div>
-            )}
-            </section>
+            <PhysicianReviewPanel
+              caseId={analysis.caseId}
+              reviewState={reviewState}
+              reviewFeedback={reviewFeedback}
+              allAnnotations={allAnnotations}
+              selectedInterval={selectedInterval}
+              aiSuppressedByQuality={derivedContext.aiSuppressedByQuality}
+              hasValidChannels={derivedContext.hasValidChannels}
+              patternObservation={derivedContext.patternPresentation.observation}
+              meanDar={analysis.biomarkers.meanDar}
+              meanBsi={analysis.biomarkers.meanBsi}
+              alphaPeakHz={analysis.biomarkers.alphaPeakHz}
+              userDisplayName={user?.displayName || 'BS. CKII Nguyễn Văn Minh'}
+              userUsername={user?.username}
+              isVerifiedReviewer={derivedContext.isVerifiedReviewer}
+              isProfessional={isProfessional}
+              savedDatasetId={savedDatasetId}
+              showReviewPanel={showReviewPanel}
+              onToggleReviewPanel={handleToggleReviewPanel}
+              showAdditionalReviewFields={showAdditionalReviewFields}
+              onToggleAdditionalReviewFields={handleToggleAdditionalReviewFields}
+              focusReviewTick={focusReviewTick}
+              onAddAnnotationClick={handleAddAnnotationClick}
+              onJumpToWaveformSegment={handleJumpToWaveformSegment}
+              onDeletePhysicianAnnotation={handleDeletePhysicianAnnotation}
+              onSyncReviewDraft={handleSyncReviewDraft}
+              onConfirmPhysicianReview={handleConfirmPhysicianReview}
+              onOpenSaveModal={handleOpenSaveModal}
+              onExportClinicalReport={handleExportClinicalReport}
+              persistReviewForCase={persistReviewForCase}
+              flushDraftRef={flushReviewDraftRef}
+            />
           )}
 
           {/* Subtle Sequential Step Navigation Footer (Single-Tab Mode) */}

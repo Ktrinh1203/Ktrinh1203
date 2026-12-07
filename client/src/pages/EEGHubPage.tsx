@@ -22,6 +22,24 @@ import { formatEegAccessAction, triggerCsvDownload } from '../features/eeg/eegLa
 
 type HubTab = 'qeeg' | 'personal' | 'device' | 'databank' | 'neural-db';
 
+// Deduplicates concurrent dataset list fetches (e.g. React <StrictMode> double-effect)
+const inFlightDatasetLoaders = new Map<string, Promise<{ datasets: EegDatasetRecord[] }>>();
+
+function fetchDatasetsDeduplicated(userId: string, isWorkspaceView: boolean) {
+  const key = `${userId}:${isWorkspaceView ? 'workspace' : 'my'}`;
+  const existing = inFlightDatasetLoaders.get(key);
+  if (existing) return existing;
+
+  const promise = (
+    isWorkspaceView ? eegDatasetsApi.getWorkspaceDatasets() : eegDatasetsApi.getMyDatasets()
+  ).finally(() => {
+    inFlightDatasetLoaders.delete(key);
+  });
+
+  inFlightDatasetLoaders.set(key, promise);
+  return promise;
+}
+
 const FALLBACK_RECORDINGS: EegDatasetRecord[] = [
   {
     id: 'rec-01',
@@ -285,12 +303,11 @@ export function EEGHubPage() {
 
   useEffect(() => {
     if (!user) return;
-    const loader = isWorkspaceView
-      ? eegDatasetsApi.getWorkspaceDatasets()
-      : eegDatasetsApi.getMyDatasets();
+    let active = true;
 
-    loader
+    fetchDatasetsDeduplicated(user.id, isWorkspaceView)
       .then((res) => {
+        if (!active) return;
         setRecordings(res.datasets);
         if (res.datasets.length > 0) {
           setSelectedRecId((prev) =>
@@ -301,6 +318,10 @@ export function EEGHubPage() {
       .catch(() => {
         // Retain fallback records when offline
       });
+
+    return () => {
+      active = false;
+    };
   }, [user, isWorkspaceView]);
 
   const switchTab = (nextTab: HubTab) => {

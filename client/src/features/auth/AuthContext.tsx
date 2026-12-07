@@ -17,6 +17,18 @@ const AuthContext = createContext<AuthContextValue | null>(null);
 export const ME_QUERY_KEY = ['auth', 'me'] as const;
 const isStaticHost = import.meta.env.VITE_STATIC_HOST === 'true';
 
+// Deduplicates concurrent mount-time /api/auth/me calls (e.g. React <StrictMode> double-effect)
+let inFlightMePromise: Promise<AuthResponse> | null = null;
+
+function fetchMeDeduplicated(): Promise<AuthResponse> {
+  if (!inFlightMePromise) {
+    inFlightMePromise = authApi.me().finally(() => {
+      inFlightMePromise = null;
+    });
+  }
+  return inFlightMePromise;
+}
+
 export function AuthProvider({ children }: { children: ReactNode }) {
   const queryClient = useQueryClient();
   const [user, setUserState] = useState<SelfUser | null>(null);
@@ -33,8 +45,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
 
     let active = true;
-    authApi
-      .me()
+    fetchMeDeduplicated()
       .then((data) => {
         if (!active) return;
         setCsrfToken(data.csrfToken);

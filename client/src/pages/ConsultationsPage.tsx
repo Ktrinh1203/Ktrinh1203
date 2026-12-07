@@ -257,7 +257,7 @@ export function ConsultationsPage() {
 
   const samplesQuery = useQuery({
     queryKey: ['neural-db', 'samples-for-consultation'],
-    queryFn: () => neuralDbApi.listSamples(),
+    queryFn: () => neuralDbApi.listSamples({ compact: true }),
     enabled: Boolean(user),
   });
 

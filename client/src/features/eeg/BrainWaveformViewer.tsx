@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   BookmarkPlus,
@@ -133,7 +133,7 @@ function findSampleIndexForTime(times: number[], targetSec: number): number {
   return lo;
 }
 
-export function BrainWaveformViewer({
+function BrainWaveformViewerInner({
   waveforms,
   isProfessional = false,
   title = 'Biểu đồ Điện não Đa kênh',
@@ -154,18 +154,29 @@ export function BrainWaveformViewer({
   const [timeScale, setTimeScale] = useState<TimeScaleOption>('ALL');
   const [windowStartOffsetSec, setWindowStartOffsetSec] = useState<number>(0);
   const [isPaused, setIsPaused] = useState<boolean>(true);
-  const [inspectIdx, setInspectIdx] = useState<number | null>(null);
   const [internalSelectedInterval, setInternalSelectedInterval] =
     useState<BrainWaveformInterval | null>(null);
-  const [dragPreview, setDragPreview] = useState<BrainWaveformInterval | null>(null);
   const [activeAnnotationIdx, setActiveAnnotationIdx] = useState<number | null>(null);
 
   const internalSvgRef = useRef<SVGSVGElement | null>(null);
   const sweepFractionRef = useRef<number>(0);
   const sweepLineRef = useRef<SVGLineElement | null>(null);
   const sweepDotRefs = useRef<(SVGCircleElement | null)[]>([]);
+  const inspectIdxRef = useRef<number | null>(null);
+  const inspectGroupRef = useRef<SVGGElement | null>(null);
+  const inspectLineRef = useRef<SVGLineElement | null>(null);
+  const inspectDotRefs = useRef<(SVGCircleElement | null)[]>([]);
+  const readoutContainerRef = useRef<HTMLDivElement | null>(null);
+  const guidanceHintRef = useRef<HTMLSpanElement | null>(null);
   const readoutTimeRef = useRef<HTMLSpanElement | null>(null);
   const readoutValRefs = useRef<(HTMLSpanElement | null)[]>([]);
+  const hoverRafRef = useRef<number>(0);
+  const lastHoverClientXRef = useRef<number>(0);
+  const dragGroupRef = useRef<SVGGElement | null>(null);
+  const dragRectRef = useRef<SVGRectElement | null>(null);
+  const dragLineStartRef = useRef<SVGLineElement | null>(null);
+  const dragLineEndRef = useRef<SVGLineElement | null>(null);
+  const dragRafRef = useRef<number>(0);
   const dragStateRef = useRef<{
     active: boolean;
     startSec: number;
@@ -311,9 +322,10 @@ export function BrainWaveformViewer({
     return { startIdx, endIdx };
   }, [times, totalSamples, viewStartSec, viewEndSec]);
 
+  const { startIdx: viewStartIdx, endIdx: viewEndIdx } = visibleSampleRange;
+
   const channelPaths = useMemo(() => {
-    const { startIdx, endIdx } = visibleSampleRange;
-    const count = endIdx - startIdx + 1;
+    const count = viewEndIdx - viewStartIdx + 1;
     // Downsample gracefully if zoomed out on very long recordings (>2500 pts) to keep SVG fast
     const step = count > 2400 ? Math.ceil(count / 2400) : 1;
 
@@ -324,7 +336,7 @@ export function BrainWaveformViewer({
       if (series.length < 2 || count < 2) return '';
       const centerY = topPad + chIdx * laneHeight + laneHeight / 2;
       const parts: string[] = [];
-      for (let i = startIdx; i <= endIdx; i += step) {
+      for (let i = viewStartIdx; i <= viewEndIdx; i += step) {
         const t = times[i];
         const val = series[i];
         if (t === undefined || val === undefined) continue;
@@ -334,9 +346,9 @@ export function BrainWaveformViewer({
         parts.push(`${parts.length === 0 ? 'M' : 'L'}${x.toFixed(1)},${y.toFixed(1)}`);
       }
       // Ensure final point in visible window is included
-      if ((endIdx - startIdx) % step !== 0 && endIdx > startIdx) {
-        const t = times[endIdx];
-        const val = series[endIdx];
+      if ((viewEndIdx - viewStartIdx) % step !== 0 && viewEndIdx > viewStartIdx) {
+        const t = times[viewEndIdx];
+        const val = series[viewEndIdx];
         if (t !== undefined && val !== undefined) {
           const x = timeToX(t);
           const clampedUv = Math.max(-gainUv * 1.12, Math.min(gainUv * 1.12, val));
@@ -350,7 +362,8 @@ export function BrainWaveformViewer({
     channels,
     channelMeta,
     activeSignals,
-    visibleSampleRange,
+    viewStartIdx,
+    viewEndIdx,
     times,
     timeToX,
     gainUv,
@@ -358,19 +371,18 @@ export function BrainWaveformViewer({
   ]);
 
   useEffect(() => {
-    if (isPaused || inspectIdx !== null || totalSamples < 2) return;
+    if (isPaused || totalSamples < 2) return;
     if (typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
       return;
     }
 
-    const { startIdx, endIdx } = visibleSampleRange;
-    const spanSamples = Math.max(1, endIdx - startIdx);
+    const spanSamples = Math.max(1, viewEndIdx - viewStartIdx);
     let rafId = 0;
     let lastTs = performance.now();
     let lastSampleIdx = -1;
 
     const updateSweepDom = (frac: number) => {
-      const idx = Math.min(endIdx, startIdx + Math.floor(frac * spanSamples));
+      const idx = Math.min(viewEndIdx, viewStartIdx + Math.floor(frac * spanSamples));
       const t = times[idx] ?? viewStartSec;
       const x = timeToX(t);
       const xStr = x.toFixed(1);
@@ -426,9 +438,9 @@ export function BrainWaveformViewer({
     return () => cancelAnimationFrame(rafId);
   }, [
     isPaused,
-    inspectIdx,
     totalSamples,
-    visibleSampleRange,
+    viewStartIdx,
+    viewEndIdx,
     channels,
     channelMeta,
     activeSignals,
@@ -440,31 +452,172 @@ export function BrainWaveformViewer({
     pxPerUv,
   ]);
 
-  const activeInspectIndex = useMemo(() => {
-    if (totalSamples === 0 || inspectIdx === null) return null;
-    return Math.max(0, Math.min(totalSamples - 1, inspectIdx));
-  }, [inspectIdx, totalSamples]);
+  const isSweepActive = !isPaused && totalSamples > 1;
 
-  const isSweepActive = !isPaused && activeInspectIndex === null && totalSamples > 1;
+  const applyInspectDom = useCallback(
+    (idx: number) => {
+      if (totalSamples < 2) return;
+      const clampedIdx = Math.max(0, Math.min(totalSamples - 1, idx));
+      inspectIdxRef.current = clampedIdx;
+      const tInspect = times[clampedIdx] ?? viewStartSec;
+      const inView = tInspect >= viewStartSec && tInspect <= viewEndSec;
+      const x = timeToX(tInspect);
+      const xStr = x.toFixed(1);
 
-  const togglePlay = () => {
+      if (inspectGroupRef.current) {
+        inspectGroupRef.current.style.display = inView ? '' : 'none';
+      }
+      if (inView) {
+        if (inspectLineRef.current) {
+          inspectLineRef.current.setAttribute('x1', xStr);
+          inspectLineRef.current.setAttribute('x2', xStr);
+        }
+        for (let c = 0; c < channels.length; c++) {
+          const ch = channels[c]!;
+          const dot = inspectDotRefs.current[c];
+          if (!dot) continue;
+          const val = channelMeta[c]?.isRecorded ? activeSignals[ch]?.[clampedIdx] : undefined;
+          if (val === undefined) {
+            dot.setAttribute('display', 'none');
+          } else {
+            const centerY = topPad + c * laneHeight + laneHeight / 2;
+            const clampedUv = Math.max(-gainUv * 1.12, Math.min(gainUv * 1.12, val));
+            const y = centerY - clampedUv * pxPerUv;
+            dot.removeAttribute('display');
+            dot.setAttribute('cx', xStr);
+            dot.setAttribute('cy', y.toFixed(1));
+          }
+        }
+      }
+
+      if (readoutContainerRef.current) {
+        readoutContainerRef.current.style.display = 'flex';
+      }
+      if (guidanceHintRef.current) {
+        guidanceHintRef.current.style.display = 'none';
+      }
+      if (readoutTimeRef.current) {
+        readoutTimeRef.current.textContent = `t = ${tInspect.toFixed(2)}s`;
+      }
+      for (let c = 0; c < channels.length; c++) {
+        const ch = channels[c]!;
+        const val = channelMeta[c]?.isRecorded ? activeSignals[ch]?.[clampedIdx] : undefined;
+        const valEl = readoutValRefs.current[c];
+        if (valEl && val !== undefined) {
+          valEl.textContent = `${val >= 0 ? `+${val.toFixed(1)}` : val.toFixed(1)} µV`;
+          valEl.className = val >= 0 ? 'text-teal-700' : 'text-sky-700';
+        }
+      }
+    },
+    [
+      totalSamples,
+      times,
+      viewStartSec,
+      viewEndSec,
+      timeToX,
+      channels,
+      channelMeta,
+      activeSignals,
+      gainUv,
+      pxPerUv,
+    ],
+  );
+
+  const clearInspectDom = useCallback(() => {
+    inspectIdxRef.current = null;
+    if (inspectGroupRef.current) {
+      inspectGroupRef.current.style.display = 'none';
+    }
+    if (!isSweepActive) {
+      if (readoutContainerRef.current) {
+        readoutContainerRef.current.style.display = 'none';
+      }
+      if (guidanceHintRef.current) {
+        guidanceHintRef.current.style.display = '';
+      }
+    }
+  }, [isSweepActive]);
+
+  const applyDragOverlayDom = useCallback(
+    (startSec: number, endSec: number) => {
+      if (!dragGroupRef.current) return;
+      if (endSec <= startSec + 0.02) {
+        dragGroupRef.current.style.display = 'none';
+        return;
+      }
+      const s1 = Math.max(viewStartSec, startSec);
+      const s2 = Math.min(viewEndSec, endSec);
+      if (s2 <= s1) {
+        dragGroupRef.current.style.display = 'none';
+        return;
+      }
+      const x1 = timeToX(s1);
+      const x2 = timeToX(s2);
+      const x1Str = x1.toFixed(1);
+      const x2Str = x2.toFixed(1);
+      dragGroupRef.current.style.display = '';
+      if (dragRectRef.current) {
+        dragRectRef.current.setAttribute('x', x1Str);
+        dragRectRef.current.setAttribute('width', Math.max(2, x2 - x1).toFixed(1));
+      }
+      if (dragLineStartRef.current) {
+        dragLineStartRef.current.setAttribute('x1', x1Str);
+        dragLineStartRef.current.setAttribute('x2', x1Str);
+      }
+      if (dragLineEndRef.current) {
+        dragLineEndRef.current.setAttribute('x1', x2Str);
+        dragLineEndRef.current.setAttribute('x2', x2Str);
+      }
+    },
+    [viewStartSec, viewEndSec, timeToX],
+  );
+
+  const clearDragOverlayDom = useCallback(() => {
+    if (dragGroupRef.current) {
+      dragGroupRef.current.style.display = 'none';
+    }
+  }, []);
+
+  useEffect(() => {
+    if (isSweepActive) {
+      if (inspectGroupRef.current) inspectGroupRef.current.style.display = 'none';
+      if (readoutContainerRef.current) readoutContainerRef.current.style.display = 'flex';
+      if (guidanceHintRef.current) guidanceHintRef.current.style.display = 'none';
+    } else if (inspectIdxRef.current !== null && totalSamples > 1) {
+      applyInspectDom(inspectIdxRef.current);
+    } else {
+      if (inspectGroupRef.current) inspectGroupRef.current.style.display = 'none';
+      if (readoutContainerRef.current) readoutContainerRef.current.style.display = 'none';
+      if (guidanceHintRef.current) guidanceHintRef.current.style.display = '';
+    }
+  }, [isSweepActive, totalSamples, applyInspectDom]);
+
+  useEffect(() => {
+    return () => {
+      if (hoverRafRef.current) cancelAnimationFrame(hoverRafRef.current);
+      if (dragRafRef.current) cancelAnimationFrame(dragRafRef.current);
+    };
+  }, []);
+
+  const togglePlay = useCallback(() => {
     if (isPaused) {
-      setInspectIdx(null);
+      inspectIdxRef.current = null;
+      if (inspectGroupRef.current) inspectGroupRef.current.style.display = 'none';
       setIsPaused(false);
     } else {
       setIsPaused(true);
     }
-  };
+  }, [isPaused]);
 
   const handlePointerInspect = useCallback(
     (clientX: number, lockPause: boolean) => {
       if (totalSamples < 2) return;
       const sec = clientXToSec(clientX);
       const idx = findSampleIndexForTime(times, sec);
-      setInspectIdx(idx);
+      applyInspectDom(idx);
       if (lockPause) setIsPaused(true);
     },
-    [totalSamples, clientXToSec, times],
+    [totalSamples, clientXToSec, times, applyInspectDom],
   );
 
   const effectiveSelectedInterval =
@@ -484,28 +637,36 @@ export function BrainWaveformViewer({
     const handleWindowMouseUp = (e: MouseEvent) => {
       if (!dragStateRef.current.active) return;
       dragStateRef.current.active = false;
+      if (dragRafRef.current) {
+        cancelAnimationFrame(dragRafRef.current);
+        dragRafRef.current = 0;
+      }
+      clearDragOverlayDom();
       const movedPx = Math.abs(e.clientX - dragStateRef.current.startClientX);
       if (movedPx >= 6) {
         const secA = dragStateRef.current.startSec;
         const secB = clientXToSec(e.clientX);
         const startSec = Number(Math.max(baseTimeSec, Math.min(secA, secB)).toFixed(2));
         const endSec = Number(Math.min(endTimeSec, Math.max(secA, secB)).toFixed(2));
-        setDragPreview(null);
         if (endSec - startSec >= 0.05) {
           setIsPaused(true);
           commitSelectedInterval({ startSec, endSec });
         }
       } else {
-        setDragPreview(null);
         handlePointerInspect(e.clientX, true);
       }
     };
 
     window.addEventListener('mouseup', handleWindowMouseUp);
     return () => window.removeEventListener('mouseup', handleWindowMouseUp);
-  }, [baseTimeSec, endTimeSec, clientXToSec, commitSelectedInterval, handlePointerInspect]);
-
-  const displayedInterval = dragPreview ?? effectiveSelectedInterval;
+  }, [
+    baseTimeSec,
+    endTimeSec,
+    clientXToSec,
+    commitSelectedInterval,
+    handlePointerInspect,
+    clearDragOverlayDom,
+  ]);
 
   const intervalStats = useMemo(() => {
     if (!effectiveSelectedInterval || totalSamples < 2) return null;
@@ -809,10 +970,9 @@ export function BrainWaveformViewer({
               e.preventDefault();
               setIsPaused(true);
               const delta = e.key === 'ArrowRight' ? 1 : -1;
-              setInspectIdx((prev) => {
-                const base = prev ?? Math.floor(totalSamples / 2);
-                return Math.max(0, Math.min(totalSamples - 1, base + delta * 3));
-              });
+              const base = inspectIdxRef.current ?? Math.floor(totalSamples / 2);
+              const nextIdx = Math.max(0, Math.min(totalSamples - 1, base + delta * 3));
+              applyInspectDom(nextIdx);
             } else if (e.key === ' ') {
               e.preventDefault();
               togglePlay();
@@ -838,21 +998,41 @@ export function BrainWaveformViewer({
                 startClientX: e.clientX,
                 lastClientX: e.clientX,
               };
-              setDragPreview({ startSec: sec, endSec: sec });
+              applyDragOverlayDom(sec, sec);
             }}
             onMouseMove={(e) => {
               if (dragStateRef.current.active) {
                 dragStateRef.current.lastClientX = e.clientX;
-                const currentSec = clientXToSec(e.clientX);
-                const startSec = Math.min(dragStateRef.current.startSec, currentSec);
-                const endSec = Math.max(dragStateRef.current.startSec, currentSec);
-                setDragPreview({ startSec, endSec });
+                if (!dragRafRef.current) {
+                  dragRafRef.current = requestAnimationFrame(() => {
+                    dragRafRef.current = 0;
+                    if (!dragStateRef.current.active) return;
+                    const currentSec = clientXToSec(dragStateRef.current.lastClientX);
+                    const startSec = Math.min(dragStateRef.current.startSec, currentSec);
+                    const endSec = Math.max(dragStateRef.current.startSec, currentSec);
+                    applyDragOverlayDom(startSec, endSec);
+                  });
+                }
                 return;
               }
-              if (isPaused) handlePointerInspect(e.clientX, false);
+              if (!isPaused || totalSamples < 2) return;
+              lastHoverClientXRef.current = e.clientX;
+              if (!hoverRafRef.current) {
+                hoverRafRef.current = requestAnimationFrame(() => {
+                  hoverRafRef.current = 0;
+                  if (dragStateRef.current.active) return;
+                  handlePointerInspect(lastHoverClientXRef.current, false);
+                });
+              }
             }}
             onMouseLeave={() => {
-              if (!dragStateRef.current.active) setInspectIdx(null);
+              if (hoverRafRef.current) {
+                cancelAnimationFrame(hoverRafRef.current);
+                hoverRafRef.current = 0;
+              }
+              if (!dragStateRef.current.active) {
+                clearInspectDom();
+              }
             }}
           >
             <defs>
@@ -1040,41 +1220,73 @@ export function BrainWaveformViewer({
               );
             })}
 
-            {/* Selected or Dragged Time Interval Overlay */}
-            {displayedInterval && displayedInterval.endSec > displayedInterval.startSec + 0.02 && (() => {
-              const s1 = Math.max(viewStartSec, displayedInterval.startSec);
-              const s2 = Math.min(viewEndSec, displayedInterval.endSec);
-              if (s2 <= s1) return null;
-              const x1 = timeToX(s1);
-              const x2 = timeToX(s2);
-              return (
-                <g pointerEvents="none">
-                  <rect
-                    x={x1}
-                    y={topPad}
-                    width={Math.max(2, x2 - x1)}
-                    height={channels.length * laneHeight}
-                    fill="rgba(2, 132, 199, 0.12)"
-                  />
-                  <line
-                    x1={x1}
-                    y1={topPad}
-                    x2={x1}
-                    y2={svgHeight - bottomPad}
-                    stroke="#0284c7"
-                    strokeWidth={1.5}
-                  />
-                  <line
-                    x1={x2}
-                    y1={topPad}
-                    x2={x2}
-                    y2={svgHeight - bottomPad}
-                    stroke="#0284c7"
-                    strokeWidth={1.5}
-                  />
-                </g>
-              );
-            })()}
+            {/* Selected Time Interval Overlay */}
+            {effectiveSelectedInterval &&
+              effectiveSelectedInterval.endSec > effectiveSelectedInterval.startSec + 0.02 &&
+              (() => {
+                const s1 = Math.max(viewStartSec, effectiveSelectedInterval.startSec);
+                const s2 = Math.min(viewEndSec, effectiveSelectedInterval.endSec);
+                if (s2 <= s1) return null;
+                const x1 = timeToX(s1);
+                const x2 = timeToX(s2);
+                return (
+                  <g pointerEvents="none">
+                    <rect
+                      x={x1}
+                      y={topPad}
+                      width={Math.max(2, x2 - x1)}
+                      height={channels.length * laneHeight}
+                      fill="rgba(2, 132, 199, 0.12)"
+                    />
+                    <line
+                      x1={x1}
+                      y1={topPad}
+                      x2={x1}
+                      y2={svgHeight - bottomPad}
+                      stroke="#0284c7"
+                      strokeWidth={1.5}
+                    />
+                    <line
+                      x1={x2}
+                      y1={topPad}
+                      x2={x2}
+                      y2={svgHeight - bottomPad}
+                      stroke="#0284c7"
+                      strokeWidth={1.5}
+                    />
+                  </g>
+                );
+              })()}
+
+            {/* DOM-driven Drag Selection Preview Overlay (zero React re-renders during drag) */}
+            <g ref={dragGroupRef} style={{ display: 'none' }} pointerEvents="none">
+              <rect
+                ref={dragRectRef}
+                x={labelWidth}
+                y={topPad}
+                width={0}
+                height={channels.length * laneHeight}
+                fill="rgba(2, 132, 199, 0.12)"
+              />
+              <line
+                ref={dragLineStartRef}
+                x1={labelWidth}
+                y1={topPad}
+                x2={labelWidth}
+                y2={svgHeight - bottomPad}
+                stroke="#0284c7"
+                strokeWidth={1.5}
+              />
+              <line
+                ref={dragLineEndRef}
+                x1={labelWidth}
+                y1={topPad}
+                x2={labelWidth}
+                y2={svgHeight - bottomPad}
+                stroke="#0284c7"
+                strokeWidth={1.5}
+              />
+            </g>
 
             {/* Channel lanes, baselines, labels, quality dots, and waveforms */}
             {channels.map((ch, idx) => {
@@ -1298,43 +1510,33 @@ export function BrainWaveformViewer({
               </g>
             )}
 
-            {/* Static Paused Inspection Crosshair */}
-            {activeInspectIndex !== null && totalSamples > 1 && (() => {
-              const tInspect = times[activeInspectIndex] ?? viewStartSec;
-              if (tInspect < viewStartSec || tInspect > viewEndSec) return null;
-              const x = timeToX(tInspect);
-              return (
-                <g pointerEvents="none">
-                  <line
-                    x1={x}
-                    y1={topPad}
-                    x2={x}
-                    y2={svgHeight - bottomPad}
-                    stroke="#dc2626"
-                    strokeWidth={1.3}
-                  />
-                  {channels.map((ch, idx) => {
-                    if (!channelMeta[idx]?.isRecorded) return null;
-                    const val = activeSignals[ch]?.[activeInspectIndex];
-                    if (val === undefined) return null;
-                    const centerY = topPad + idx * laneHeight + laneHeight / 2;
-                    const clampedUv = Math.max(-gainUv * 1.12, Math.min(gainUv * 1.12, val));
-                    const y = centerY - clampedUv * pxPerUv;
-                    return (
-                      <circle
-                        key={`dot-${ch}`}
-                        cx={x}
-                        cy={y}
-                        r={2.8}
-                        fill="#dc2626"
-                        stroke="#ffffff"
-                        strokeWidth={1}
-                      />
-                    );
-                  })}
-                </g>
-              );
-            })()}
+            {/* DOM-driven Static Paused Inspection Crosshair (zero React re-renders on hover) */}
+            <g ref={inspectGroupRef} style={{ display: 'none' }} pointerEvents="none">
+              <line
+                ref={inspectLineRef}
+                x1={labelWidth}
+                y1={topPad}
+                x2={labelWidth}
+                y2={svgHeight - bottomPad}
+                stroke="#dc2626"
+                strokeWidth={1.3}
+              />
+              {channels.map((ch, idx) => (
+                <circle
+                  key={`dot-${ch}`}
+                  ref={(el) => {
+                    inspectDotRefs.current[idx] = el;
+                  }}
+                  cx={labelWidth}
+                  cy={topPad + idx * laneHeight + laneHeight / 2}
+                  r={2.8}
+                  fill="#dc2626"
+                  stroke="#ffffff"
+                  strokeWidth={1}
+                  display="none"
+                />
+              ))}
+            </g>
           </svg>
         </div>
 
@@ -1404,55 +1606,48 @@ export function BrainWaveformViewer({
         )}
 
         {/* Slim Guidance / Live Cursor Readout Line */}
-        <div className="px-1 pt-0.5 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-[11px] text-slate-500">
-          {activeInspectIndex !== null || isSweepActive ? (
-            <>
-              <span
-                key={isSweepActive ? 'sweep-time' : 'static-time'}
-                ref={readoutTimeRef}
-                className="font-mono tabular-nums font-semibold text-slate-700 shrink-0"
-              >
-                {activeInspectIndex !== null
-                  ? `t = ${(times[activeInspectIndex] ?? 0).toFixed(2)}s`
-                  : 't = 0.00s'}
-              </span>
-              <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 font-mono tabular-nums text-[11px]">
-                {channels.map((ch, idx) => {
-                  const meta = channelMeta[idx]!;
-                  const sampleVal =
-                    meta.isRecorded && activeInspectIndex !== null
-                      ? activeSignals[ch]?.[activeInspectIndex]
-                      : undefined;
-                  return (
-                    <span key={`readout-${ch}`} className="inline-flex items-center gap-1">
-                      <span className="font-semibold text-slate-700">{ch}:</span>
-                      {!meta.isRecorded ? (
-                        <span className="text-slate-400">Không đo</span>
-                      ) : sampleVal !== undefined ? (
-                        <span className={sampleVal >= 0 ? 'text-teal-700' : 'text-sky-700'}>
-                          {sampleVal >= 0 ? `+${sampleVal.toFixed(1)}` : sampleVal.toFixed(1)} µV
-                        </span>
-                      ) : (
-                        <span
-                          key={isSweepActive ? `sweep-${ch}` : `static-${ch}`}
-                          ref={(el) => {
-                            readoutValRefs.current[idx] = el;
-                          }}
-                          className="text-slate-500"
-                        >
-                          -- µV
-                        </span>
-                      )}
-                    </span>
-                  );
-                })}
-              </div>
-            </>
-          ) : (
-            <span>Di chuột để soi µV · Kéo chọn đoạn để đánh dấu</span>
-          )}
+        <div className="px-1 pt-0.5 text-[11px] text-slate-500">
+          <div
+            ref={readoutContainerRef}
+            style={{ display: 'none' }}
+            className="flex-wrap items-center justify-between gap-x-3 gap-y-1"
+          >
+            <span
+              ref={readoutTimeRef}
+              className="font-mono tabular-nums font-semibold text-slate-700 shrink-0"
+            >
+              t = 0.00s
+            </span>
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 font-mono tabular-nums text-[11px]">
+              {channels.map((ch, idx) => {
+                const meta = channelMeta[idx]!;
+                return (
+                  <span key={`readout-${ch}`} className="inline-flex items-center gap-1">
+                    <span className="font-semibold text-slate-700">{ch}:</span>
+                    {!meta.isRecorded ? (
+                      <span className="text-slate-400">Không đo</span>
+                    ) : (
+                      <span
+                        ref={(el) => {
+                          readoutValRefs.current[idx] = el;
+                        }}
+                        className="text-slate-500"
+                      >
+                        -- µV
+                      </span>
+                    )}
+                  </span>
+                );
+              })}
+            </div>
+          </div>
+          <span ref={guidanceHintRef}>
+            Di chuột để soi µV · Kéo chọn đoạn để đánh dấu
+          </span>
         </div>
       </div>
     </div>
   );
 }
+
+export const BrainWaveformViewer = memo(BrainWaveformViewerInner);

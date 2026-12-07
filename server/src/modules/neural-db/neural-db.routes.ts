@@ -20,7 +20,8 @@ neuralDbRouter.get('/stats', async (_req, res) => {
 
 neuralDbRouter.get('/samples', async (req, res) => {
   const query = listNeuralSamplesQuerySchema.parse(req.query);
-  const samples = await neuralDbService.listNeuralSamples(query);
+  const compact = req.query.compact === '1' || req.query.compact === 'true';
+  const samples = await neuralDbService.listNeuralSamples({ ...query, compact });
   res.json({ samples });
 });
 
