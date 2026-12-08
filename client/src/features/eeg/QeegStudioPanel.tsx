@@ -38,6 +38,7 @@ import {
 } from 'lucide-react';
 import {
   eegDatasetsApi,
+  neuralDbApi,
   qeegApi,
   type QeegAnalysisResponse,
   type QeegBsiPair,
@@ -879,9 +880,65 @@ function MetricInfoDrawer({
 // Clinical A4 Report Exporter (7 Mandatory Phase 7 Sections)
 // ---------------------------------------------------------------------------
 
-function serializeWaveformSvgForPrint(svgEl: SVGSVGElement | null): string {
+function buildFallbackWaveformSvg(analysis: QeegAnalysisResponse): string {
+  const wf = analysis.waveforms;
+  const channels = (wf.channels.length > 0 ? wf.channels : ['F3', 'F4', 'C3', 'C4', 'O1', 'O2']).slice(0, 8);
+  const times = wf.time;
+  const n = times.length;
+  if (n < 2) {
+    return '<div style="padding:14px;border:1px dashed #cbd5e1;color:#64748b;font-size:12px;">Bản ghi không có chuỗi điểm sóng để dựng biểu đồ.</div>';
+  }
+  const svgW = 820;
+  const labelW = 80;
+  const plotW = svgW - labelW - 14;
+  const laneH = 44;
+  const topPad = 14;
+  const bottomPad = 20;
+  const svgH = topPad + channels.length * laneH + bottomPad;
+  const step = Math.max(1, Math.floor(n / 420));
+  const t0 = times[0] ?? 0;
+  const tEnd = times[n - 1] ?? 10;
+  const dur = Math.max(0.1, tEnd - t0);
+
+  const gridLines = [0, 0.25, 0.5, 0.75, 1]
+    .map((f) => {
+      const x = (labelW + f * plotW).toFixed(1);
+      const sec = (t0 + f * dur).toFixed(1);
+      return `<line x1="${x}" y1="${topPad}" x2="${x}" y2="${svgH - bottomPad}" stroke="#e2e8f0" stroke-width="1"/><text x="${x}" y="${svgH - 6}" text-anchor="middle" font-size="9" font-family="Consolas,monospace" fill="#475569">${sec}s</text>`;
+    })
+    .join('');
+
+  const lanes = channels
+    .map((ch, idx) => {
+      const cy = topPad + idx * laneH + laneH / 2;
+      const arr = wf.filtered[ch] ?? wf.raw?.[ch] ?? [];
+      let maxAbs = 50;
+      for (let i = 0; i < arr.length; i += step) {
+        const a = Math.abs(arr[i] ?? 0);
+        if (Number.isFinite(a) && a > maxAbs) maxAbs = a;
+      }
+      const scaleUv = Math.min(200, Math.max(50, maxAbs * 1.1));
+      const pxPerUv = (laneH * 0.38) / scaleUv;
+      const cmds: string[] = [];
+      for (let i = 0; i < Math.min(n, arr.length); i += step) {
+        const x = labelW + ((times[i]! - t0) / dur) * plotW;
+        const v = Math.max(-scaleUv, Math.min(scaleUv, arr[i] ?? 0));
+        const y = cy - v * pxPerUv;
+        cmds.push(`${cmds.length === 0 ? 'M' : 'L'}${x.toFixed(1)},${y.toFixed(1)}`);
+      }
+      return `<line x1="${labelW}" y1="${cy.toFixed(1)}" x2="${svgW - 14}" y2="${cy.toFixed(1)}" stroke="#f1f5f9" stroke-width="1"/><text x="10" y="${(cy + 3.5).toFixed(1)}" font-size="11" font-weight="700" font-family="Consolas,monospace" fill="#0f172a">${escapeHtml(ch)}</text><path d="${cmds.join(' ')}" fill="none" stroke="#1e3a5f" stroke-width="1.25" stroke-linejoin="round"/>`;
+    })
+    .join('');
+
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${svgW} ${svgH}" style="width:100%;height:auto;display:block;background:#ffffff;border:1px solid #cbd5e1;border-radius:4px;"><rect width="${svgW}" height="${svgH}" fill="#ffffff"/><rect width="${labelW}" height="${svgH}" fill="#f8fafc"/><line x1="${labelW}" y1="0" x2="${labelW}" y2="${svgH}" stroke="#cbd5e1" stroke-width="1"/>${gridLines}${lanes}</svg>`;
+}
+
+function serializeWaveformSvgForPrint(
+  svgEl: SVGSVGElement | null,
+  analysis: QeegAnalysisResponse,
+): string {
   if (!svgEl) {
-    return '<div style="padding:16px;border:1px dashed #cbd5e1;color:#64748b;font-size:12px;">Không chụp được ảnh SVG sóng não từ khung hiển thị.</div>';
+    return buildFallbackWaveformSvg(analysis);
   }
   const clone = svgEl.cloneNode(true) as SVGSVGElement;
   clone.removeAttribute('class');
@@ -909,6 +966,8 @@ function openClinicalEegReportWindow(params: {
   reviewerName: string;
   reviewerUsername: string;
   isVerifiedReviewer: boolean;
+  exportedByPatient?: boolean;
+  patientNote?: string;
   svgElement: SVGSVGElement | null;
 }) {
   const {
@@ -928,10 +987,12 @@ function openClinicalEegReportWindow(params: {
     reviewerName,
     reviewerUsername,
     isVerifiedReviewer,
+    exportedByPatient = false,
+    patientNote = '',
     svgElement,
   } = params;
 
-  const svgMarkup = serializeWaveformSvgForPrint(svgElement);
+  const svgMarkup = serializeWaveformSvgForPrint(svgElement, analysis);
   const generatedAt = new Date().toLocaleString('vi-VN');
   const isConfirmed = Boolean(review.confirmedAt);
   const confirmedAtStr = review.confirmedAt
@@ -1004,9 +1065,11 @@ function openClinicalEegReportWindow(params: {
     }
 
     ${
-      !isConfirmed
-        ? '<div class="draft-banner">BẢN NHÁP CHƯA CÓ CHỮ KÝ XÁC NHẬN CỦA BÁC SĨ</div>'
-        : ''
+      exportedByPatient
+        ? '<div class="draft-banner">HỒ SƠ SÓNG NÃO DO NGƯỜI DÙNG XUẤT ĐỂ GỬI BÁC SĨ CHUYÊN KHOA — CHƯA CÓ NHẬN ĐỊNH CỦA BÁC SĨ</div>'
+        : !isConfirmed
+          ? '<div class="draft-banner">BẢN NHÁP CHƯA CÓ CHỮ KÝ XÁC NHẬN CỦA BÁC SĨ</div>'
+          : ''
     }
 
     ${
@@ -1046,6 +1109,11 @@ function openClinicalEegReportWindow(params: {
           <th>Last Known Well</th>
           <td colspan="3">${escapeHtml(review.lastKnownWellText.trim() || 'Chưa có dữ liệu')} <span class="muted">[Thông tin lâm sàng do bác sĩ nhập — Không tự động kết luận chỉ định tPA]</span></td>
         </tr>
+        ${
+          patientNote.trim()
+            ? `<tr><th>Ghi chú triệu chứng người đo</th><td colspan="3">${escapeHtml(patientNote.trim())}</td></tr>`
+            : ''
+        }
       </tbody>
     </table>
 
@@ -1170,11 +1238,20 @@ function openClinicalEegReportWindow(params: {
       <hr style="border:none;border-top:1px solid #bbf7d0;margin:8px 0;" />
       <div style="display:flex;justify-content:space-between;flex-wrap:wrap;gap:8px;font-size:11px;">
         <div>
-          <strong>Người đọc bản ghi:</strong> ${escapeHtml(review.confirmedByName || reviewerName)} (@${escapeHtml(review.confirmedByUsername || reviewerUsername)})
-          ${isVerifiedReviewer ? ' · Đã xác minh chuyên môn' : ''}
+          ${
+            exportedByPatient
+              ? `<strong>Người cung cấp bản ghi:</strong> ${escapeHtml(reviewerName)} (@${escapeHtml(reviewerUsername)}) · <strong>Bác sĩ đọc:</strong> Chưa có bác sĩ tiếp nhận`
+              : `<strong>Người đọc bản ghi:</strong> ${escapeHtml(review.confirmedByName || reviewerName)} (@${escapeHtml(review.confirmedByUsername || reviewerUsername)})${isVerifiedReviewer ? ' · Đã xác minh chuyên môn' : ''}`
+          }
         </div>
         <div>
-          <strong>Trạng thái ký xác nhận:</strong> ${isConfirmed ? `Đã xác nhận lúc ${escapeHtml(confirmedAtStr)}` : 'BẢN NHÁP CHƯA CÓ CHỮ KÝ XÁC NHẬN CỦA BÁC SĨ'}
+          <strong>Trạng thái ký xác nhận:</strong> ${
+            exportedByPatient
+              ? 'CHỜ BÁC SĨ CHUYÊN KHOA ĐỌC &amp; KÝ XÁC NHẬN'
+              : isConfirmed
+                ? `Đã xác nhận lúc ${escapeHtml(confirmedAtStr)}`
+                : 'BẢN NHÁP CHƯA CÓ CHỮ KÝ XÁC NHẬN CỦA BÁC SĨ'
+          }
         </div>
       </div>
     </div>
@@ -2070,9 +2147,116 @@ export function QeegStudioPanel({
     },
   });
 
-  // Automatically run initial analysis on mount
+  const requestedSampleId = searchParams.get('sampleId');
+
+  // Automatically run initial analysis on mount (or hydrate patient's consultation sample for doctors)
   useEffect(() => {
     if (!user) return;
+    if (isProfessional && requestedSampleId) {
+      let active = true;
+      neuralDbApi
+        .getSample(requestedSampleId)
+        .then(({ sample }) => {
+          if (!active) return;
+          const wf = sample.waveformPreview;
+          const channels = wf?.channels?.length ? wf.channels : ['F3', 'F4', 'C3', 'C4', 'O1', 'O2'];
+          const time = wf?.time?.length ? wf.time : [0, 1];
+          const filtered = wf?.filtered ?? {};
+          const durationSec =
+            time.length >= 2 ? Number((time[time.length - 1]! - time[0]!).toFixed(1)) : 10;
+          const isAlert = sample.bsi >= 0.22 || sample.dar >= 3.2 || sample.tpaLockoutTriggered;
+          const hydrated: QeegAnalysisResponse = {
+            status: 'SUCCESS',
+            engineSource: 'ts_dsp_fallback',
+            caseId: `sample_${sample.id.slice(0, 8)}`,
+            caseName: `Hồ sơ bệnh nhân · ${sample.subjectCode}`,
+            clinicalCategory: sample.clinicalCategory,
+            classificationLabel: sample.groundTruthLabel,
+            classificationTitle: `Hồ sơ bệnh nhân · ${sample.subjectCode}`,
+            trafficLight: sample.tpaLockoutTriggered ? 'purple' : isAlert ? 'red' : 'green',
+            tpaBadge: isAlert ? 'Cần bác sĩ đọc đối chiếu' : 'Bản ghi từ ca tư vấn',
+            tpaCountdownMin: null,
+            safetyStatus: isAlert ? 'Cần đánh giá lâm sàng' : 'Chưa ghi nhận cảnh báo đỏ',
+            decisionReason: `Bản ghi sóng não được gửi từ hồ sơ ${sample.subjectCode} (${sample.channelsCount} kênh, ${sample.samplingRateHz} Hz).`,
+            clinicalSummaryVi: `Bản ghi sóng não được gửi từ hồ sơ ${sample.subjectCode} (${sample.channelsCount} kênh, ${sample.samplingRateHz} Hz).`,
+            clinicalRecommendationVi:
+              'Bác sĩ xem trực tiếp sóng EEG và đối chiếu với triệu chứng bệnh nhân mô tả trong ca tư vấn.',
+            latencyMs: 0,
+            samplingRateHz: sample.samplingRateHz,
+            channelsCount: sample.channelsCount,
+            montage: sample.montage,
+            dataOrigin: 'USER_UPLOADED_CSV',
+            isDemonstrationData: false,
+            durationSec,
+            usableDurationSec: Number((durationSec * Math.max(0.4, sample.signalQualityScore)).toFixed(1)),
+            recordedChannels: channels,
+            recordingTimestamp: sample.createdAt,
+            biomarkers: {
+              meanDar: sample.dar,
+              meanTar: sample.tar,
+              meanBsi: sample.bsi,
+              pri: sample.pri,
+              wpli: sample.wpli,
+              alphaPeakHz: sample.spectralBands.alpha >= 0.2 ? 10.0 : 8.2,
+              signalQualityScore: sample.signalQualityScore,
+              cusumAlarm: isAlert,
+              tpaLockoutTriggered: sample.tpaLockoutTriggered,
+            },
+            bandPowers: sample.spectralBands,
+            probabilities: {
+              control: sample.groundTruthLabel === 'CONTROL' ? 0.72 : 0.08,
+              ischemic: sample.groundTruthLabel === 'ISCHEMIC_STROKE' ? 0.72 : 0.08,
+              hemorrhagic: sample.groundTruthLabel === 'HEMORRHAGIC_STROKE' ? 0.72 : 0.06,
+              epileptiform: sample.groundTruthLabel === 'EPILEPTIFORM_SLOWING' ? 0.72 : 0.06,
+              cognitiveFatigue: sample.groundTruthLabel === 'COGNITIVE_FATIGUE' ? 0.72 : 0.08,
+            },
+            featureVector80:
+              sample.featureVector && sample.featureVector.length > 0
+                ? sample.featureVector
+                : new Array(80).fill(0),
+            topomap: [
+              { name: 'F3', x: -0.38, y: 0.48, value: sample.spectralBands.delta, dar: sample.dar, isPhysical: true },
+              { name: 'F4', x: 0.38, y: 0.48, value: sample.spectralBands.delta, dar: sample.dar, isPhysical: true },
+              { name: 'C3', x: -0.46, y: 0.0, value: sample.spectralBands.delta, dar: sample.dar, isPhysical: true },
+              { name: 'C4', x: 0.46, y: 0.0, value: sample.spectralBands.delta, dar: sample.dar, isPhysical: true },
+              { name: 'O1', x: -0.31, y: -0.9, value: sample.spectralBands.alpha, dar: sample.dar, isPhysical: true },
+              { name: 'O2', x: 0.31, y: -0.9, value: sample.spectralBands.alpha, dar: sample.dar, isPhysical: true },
+            ],
+            waveforms: {
+              time,
+              channels,
+              raw: filtered,
+              filtered,
+            },
+            telemetryQr: `NEUROLINK|SAMPLE=${sample.id}|SUBJECT=${sample.subjectCode}`,
+          };
+          setSourceMode('csv');
+          setCsvFilename(`Hồ sơ ${sample.subjectCode}`);
+          setAnalysis(hydrated);
+          setAnalysisError(null);
+          setSavedSampleId(sample.id);
+          setSavedDatasetId(sample.datasetId ?? null);
+          setSaveSubjectCode(sample.subjectCode);
+          setSaveFeedback({
+            tone: 'success',
+            text: `Đang mở bản ghi sóng não bệnh nhân ${sample.subjectCode} từ ca tư vấn để bác sĩ đọc trực tiếp.`,
+          });
+          loadPersistedReviewForCase(hydrated.caseId);
+        })
+        .catch(() => {
+          if (!active) return;
+          analyzeCaseMutation.mutate({
+            caseId: selectedCaseId,
+            timeWindowSec,
+            notch50Hz,
+            fastScore,
+          });
+        });
+      return () => {
+        active = false;
+      };
+    }
+
     analyzeCaseMutation.mutate({
       caseId: selectedCaseId,
       timeWindowSec,
@@ -2080,7 +2264,7 @@ export function QeegStudioPanel({
       fastScore,
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [user]);
+  }, [user, isProfessional, requestedSampleId]);
 
   useEffect(() => {
     if (isProfessional) setShowReviewPanel(true);
@@ -2506,7 +2690,10 @@ export function QeegStudioPanel({
   );
 
   const handleExportClinicalReport = useCallback(
-    (draft?: PhysicianReviewDraft) => {
+    (
+      draft?: PhysicianReviewDraft,
+      opts?: { exportedByPatient?: boolean; patientNote?: string },
+    ) => {
       if (!analysis || !derivedContext) return;
       const pendingDraft = draft ?? flushReviewDraftRef.current?.() ?? null;
       const curReview = pendingDraft
@@ -2531,9 +2718,11 @@ export function QeegStudioPanel({
         allAnnotations,
         bsiPairs: derivedContext.bsiPairs,
         review: curReview,
-        reviewerName: user?.displayName ?? 'Bác sĩ đọc ca',
-        reviewerUsername: user?.username ?? 'physician',
+        reviewerName: user?.displayName ?? (opts?.exportedByPatient ? 'Người dùng' : 'Bác sĩ đọc ca'),
+        reviewerUsername: user?.username ?? (opts?.exportedByPatient ? 'patient' : 'physician'),
         isVerifiedReviewer: derivedContext.isVerifiedReviewer,
+        exportedByPatient: Boolean(opts?.exportedByPatient),
+        patientNote: opts?.patientNote ?? '',
         svgElement: svgEl,
       });
       setShowMoreMenu(false);
@@ -2730,8 +2919,11 @@ export function QeegStudioPanel({
       setSaveFeedback(null);
       try {
         const { datasetId, sampleId } = await ensureSavedForPatient(patientNote);
+        const noteQuery = patientNote.trim()
+          ? `&note=${encodeURIComponent(patientNote.trim().slice(0, 500))}`
+          : '';
         navigate(
-          `/consultations?sampleId=${encodeURIComponent(sampleId)}&datasetId=${encodeURIComponent(datasetId)}&category=${encodeURIComponent(analysis.clinicalCategory)}&ask=1`,
+          `/consultations?sampleId=${encodeURIComponent(sampleId)}&datasetId=${encodeURIComponent(datasetId)}&category=${encodeURIComponent(analysis.clinicalCategory)}&ask=1${noteQuery}`,
         );
       } catch (err) {
         setSaveFeedback({ tone: 'error', text: errorMessage(err) });
@@ -2817,7 +3009,12 @@ export function QeegStudioPanel({
             onShareWithDoctor={(doctorUsername, note) => {
               void handlePatientShareWithDoctor(doctorUsername, note);
             }}
-            onExportDoctorReport={() => handleExportClinicalReport()}
+            onExportDoctorReport={(note) =>
+              handleExportClinicalReport(undefined, {
+                exportedByPatient: true,
+                patientNote: note,
+              })
+            }
             onViewSavedHistory={onSwitchTab ? () => onSwitchTab('personal') : undefined}
           />
         )}

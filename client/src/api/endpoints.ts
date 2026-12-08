@@ -616,6 +616,10 @@ export const neuralDbApi = {
           }
         : undefined,
     }),
+  getSample: (id: string) =>
+    api<{ sample: import('./types').NeuralTrainingSampleItem }>(
+      `/neural-db/samples/${encodeURIComponent(id)}`,
+    ),
   createSample: (body: {
     datasetId?: string;
     subjectCode: string;

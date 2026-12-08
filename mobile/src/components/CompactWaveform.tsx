@@ -13,6 +13,19 @@ export interface CompactWaveformProps {
   plainLanguage?: boolean;
 }
 
+const PLAIN_CHANNEL_LABELS: Record<string, string> = {
+  F3: 'Trán T',
+  F4: 'Trán P',
+  C3: 'Đỉnh T',
+  C4: 'Đỉnh P',
+  O1: 'Chẩm T',
+  O2: 'Chẩm P',
+  T3: 'Thái dương T',
+  T4: 'Thái dương P',
+  FP1: 'Trán T',
+  FP2: 'Trán P',
+};
+
 /**
  * Touch-native 6-lead EEG viewer designed specifically for 375–430px phone screens.
  * Supports tap/drag scrubbing across traces, live playback sweep, and filtered/raw switch.
@@ -48,7 +61,7 @@ export function CompactWaveform({ waveforms, dark = false, plainLanguage = false
   }, [playing, nTotal]);
 
   const width = 360;
-  const labelW = 34;
+  const labelW = plainLanguage ? 62 : 34;
   const plotW = width - labelW - 8;
   const laneH = 34;
   const topPad = 6;
@@ -149,7 +162,7 @@ export function CompactWaveform({ waveforms, dark = false, plainLanguage = false
             <span>{playing ? 'Dừng' : 'Chạy'}</span>
           </button>
 
-          {hasRaw && (
+          {hasRaw && !plainLanguage && (
             <button
               type="button"
               onClick={() => setMode((m) => (m === 'filtered' ? 'raw' : 'filtered'))}
@@ -164,28 +177,30 @@ export function CompactWaveform({ waveforms, dark = false, plainLanguage = false
             </button>
           )}
 
-          <button
-            type="button"
-            onClick={() => setScaleMode((s) => (s === 'auto' ? 'fixed' : 'auto'))}
-            title={
-              scaleMode === 'auto'
-                ? 'Đang tự động phóng đại riêng từng kênh (bấm để về thang chung ±55µV)'
-                : 'Đang dùng thang chung ±55µV (bấm để tự động từng kênh)'
-            }
-            aria-label={
-              scaleMode === 'auto'
-                ? 'Chuyển sang thang chung ±55µV'
-                : 'Chuyển sang tự động từng kênh'
-            }
-            className={cn(
-              'rounded-full px-2.5 h-8 text-xs font-medium border transition-colors cursor-pointer',
-              dark
-                ? 'border-white/15 text-emerald-100/80 hover:bg-white/10'
-                : 'border-[#DCE6DF] text-[#5B6860] hover:bg-[#F5FAF7]',
-            )}
-          >
-            {scaleMode === 'auto' ? 'Auto/CH' : '±55µV'}
-          </button>
+          {!plainLanguage && (
+            <button
+              type="button"
+              onClick={() => setScaleMode((s) => (s === 'auto' ? 'fixed' : 'auto'))}
+              title={
+                scaleMode === 'auto'
+                  ? 'Đang tự động phóng đại riêng từng kênh (bấm để về thang chung ±55µV)'
+                  : 'Đang dùng thang chung ±55µV (bấm để tự động từng kênh)'
+              }
+              aria-label={
+                scaleMode === 'auto'
+                  ? 'Chuyển sang thang chung ±55µV'
+                  : 'Chuyển sang tự động từng kênh'
+              }
+              className={cn(
+                'rounded-full px-2.5 h-8 text-xs font-medium border transition-colors cursor-pointer',
+                dark
+                  ? 'border-white/15 text-emerald-100/80 hover:bg-white/10'
+                  : 'border-[#DCE6DF] text-[#5B6860] hover:bg-[#F5FAF7]',
+              )}
+            >
+              {scaleMode === 'auto' ? 'Auto/CH' : '±55µV'}
+            </button>
+          )}
         </div>
 
         <span
@@ -263,12 +278,12 @@ export function CompactWaveform({ waveforms, dark = false, plainLanguage = false
               <text
                 x={8}
                 y={cy + 3.5}
-                fontSize="10"
+                fontSize={plainLanguage ? '9' : '10'}
                 fontWeight="600"
-                fontFamily="JetBrains Mono, monospace"
+                fontFamily={plainLanguage ? 'Plus Jakarta Sans, sans-serif' : 'JetBrains Mono, monospace'}
                 fill={dark ? '#A7F3D0' : '#4B5563'}
               >
-                {ch}
+                {plainLanguage ? PLAIN_CHANNEL_LABELS[ch.toUpperCase()] ?? ch : ch}
               </text>
               <path
                 d={paths[idx]}
@@ -278,7 +293,7 @@ export function CompactWaveform({ waveforms, dark = false, plainLanguage = false
                 strokeLinejoin="round"
                 strokeLinecap="round"
               />
-              {val !== undefined && cursorX !== null ? (
+              {!plainLanguage && (val !== undefined && cursorX !== null ? (
                 <text
                   x={width - 10}
                   y={cy - 7}
@@ -300,7 +315,7 @@ export function CompactWaveform({ waveforms, dark = false, plainLanguage = false
                 >
                   {gainLabel}
                 </text>
-              )}
+              ))}
             </g>
           );
         })}

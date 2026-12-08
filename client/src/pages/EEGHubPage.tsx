@@ -219,15 +219,12 @@ function buildPreviewWaveformForDataset(rec: EegDatasetRecord) {
   return { time, channels, raw, filtered };
 }
 
-function resolveInitialTab(searchParams: URLSearchParams): HubTab {
+function resolveInitialTab(searchParams: URLSearchParams, isProfessional: boolean): HubTab {
   const tab = searchParams.get('tab');
-  if (
-    tab === 'qeeg' ||
-    tab === 'personal' ||
-    tab === 'device' ||
-    tab === 'databank' ||
-    tab === 'neural-db'
-  ) {
+  if (tab === 'qeeg' || tab === 'personal' || tab === 'device') {
+    return tab;
+  }
+  if (isProfessional && (tab === 'databank' || tab === 'neural-db')) {
     return tab;
   }
   const view = searchParams.get('view');
@@ -243,7 +240,9 @@ export function EEGHubPage() {
   const viewParam = searchParams.get('view');
   const recParam = searchParams.get('rec');
 
-  const [activeTab, setActiveTab] = useState<HubTab>(() => resolveInitialTab(searchParams));
+  const [activeTab, setActiveTab] = useState<HubTab>(() =>
+    resolveInitialTab(searchParams, isProfessional),
+  );
   const [datasetScope, setDatasetScope] = useState<'my' | 'workspace'>(() =>
     isProfessional && viewParam === 'workspace' ? 'workspace' : 'my',
   );
@@ -277,14 +276,15 @@ export function EEGHubPage() {
 
   useEffect(() => {
     const tabParam = searchParams.get('tab');
-    if (
-      tabParam === 'qeeg' ||
-      tabParam === 'personal' ||
-      tabParam === 'device' ||
-      tabParam === 'databank' ||
-      tabParam === 'neural-db'
-    ) {
+    if (tabParam === 'qeeg' || tabParam === 'personal' || tabParam === 'device') {
       setActiveTab(tabParam);
+    } else if (isProfessional && (tabParam === 'databank' || tabParam === 'neural-db')) {
+      setActiveTab(tabParam);
+    } else if (!isProfessional && (tabParam === 'databank' || tabParam === 'neural-db')) {
+      setActiveTab('qeeg');
+      const next = new URLSearchParams(searchParams);
+      next.delete('tab');
+      setSearchParams(next, { replace: true });
     } else if (recParam || viewParam === 'personal') {
       setActiveTab('personal');
       setDatasetScope('my');
@@ -294,7 +294,14 @@ export function EEGHubPage() {
     if (recParam) {
       setSelectedRecId(recParam);
     }
-  }, [searchParams, recParam, viewParam, isProfessional]);
+  }, [searchParams, recParam, viewParam, isProfessional, setSearchParams]);
+
+  // Clamp specialist-only tabs immediately when a verified user toggles back to General Mode
+  useEffect(() => {
+    if (!isProfessional && (activeTab === 'databank' || activeTab === 'neural-db')) {
+      setActiveTab('qeeg');
+    }
+  }, [isProfessional, activeTab]);
 
   const isWorkspaceView = isProfessional && datasetScope === 'workspace';
 
@@ -340,7 +347,9 @@ export function EEGHubPage() {
     if (!newTitle.trim() || newTitle.trim().length < 3) {
       setConsentFeedback({
         tone: 'error',
-        text: 'Vui lòng nhập tiêu đề bản ghi EEG tối thiểu 3 ký tự.',
+        text: isProfessional
+          ? 'Vui lòng nhập tiêu đề bản ghi EEG tối thiểu 3 ký tự.'
+          : 'Vui lòng nhập tên bản ghi tối thiểu 3 ký tự.',
       });
       return;
     }
@@ -362,7 +371,9 @@ export function EEGHubPage() {
       setActiveTab('personal');
       setConsentFeedback({
         tone: 'success',
-        text: `Đã tạo bản ghi "${res.dataset.title}" (${res.dataset.patientCode}).`,
+        text: isProfessional
+          ? `Đã tạo bản ghi "${res.dataset.title}" (${res.dataset.patientCode}).`
+          : `Đã lưu bản ghi "${res.dataset.title}" vào lịch sử của bạn.`,
       });
     } catch (err) {
       setConsentFeedback({
@@ -398,7 +409,9 @@ export function EEGHubPage() {
     triggerCsvDownload(`neurolink-eeg-${selectedRec.id}.csv`, csvRows.map((r) => r.join(',')).join('\n'));
     setConsentFeedback({
       tone: 'success',
-      text: `Đã xuất tệp dữ liệu ${selectedRec.id} (CSV chuẩn 10-20) thành công.`,
+      text: isProfessional
+        ? `Đã xuất tệp dữ liệu ${selectedRec.id} (CSV chuẩn 10-20) thành công.`
+        : `Đã tải xuống tệp dữ liệu "${selectedRec.title}" để gửi bác sĩ.`,
     });
   };
 
@@ -413,7 +426,9 @@ export function EEGHubPage() {
       setConsentTargetUsername('');
       setConsentFeedback({
         tone: 'success',
-        text: `Đã cấp quyền truy cập EEG cho chuyên gia @${clean}`,
+        text: isProfessional
+          ? `Đã cấp quyền truy cập EEG cho chuyên gia @${clean}`
+          : `Đã chia sẻ bản ghi sóng gốc cho bác sĩ @${clean}.`,
       });
     } catch (e) {
       setConsentFeedback({
@@ -514,7 +529,7 @@ export function EEGHubPage() {
                 className="border-[#DCE6DF] text-[#262624] hover:bg-[#F5FAF7] text-xs"
                 icon={<Download className="size-3.5 text-[#575652]" aria-hidden />}
               >
-                Xuất CSV
+                {isProfessional ? 'Xuất CSV' : 'Tải tệp gửi bác sĩ'}
               </Button>
               <Button
                 type="button"
@@ -961,7 +976,11 @@ export function EEGHubPage() {
                           id="consent-target-username"
                           value={consentTargetUsername}
                           onChange={(e) => setConsentTargetUsername(e.target.value)}
-                          placeholder="Username bác sĩ..."
+                          placeholder={
+                            isProfessional
+                              ? 'Username bác sĩ...'
+                              : 'Nhập tài khoản bác sĩ (vd: dr_minh)...'
+                          }
                           className="bg-white text-xs h-8"
                         />
                       </div>
@@ -1054,13 +1073,13 @@ export function EEGHubPage() {
         <HardwareDevicePanel isProfessional={isProfessional} />
       )}
 
-      {/* TAB 4: Data Bank Marketplace */}
-      {activeTab === 'databank' && (
+      {/* TAB 4: Data Bank Marketplace (Professional only) */}
+      {isProfessional && activeTab === 'databank' && (
         <DataBankMarketplacePanel isProfessional={isProfessional} />
       )}
 
-      {/* TAB 5: Neural Network Training DB */}
-      {activeTab === 'neural-db' && (
+      {/* TAB 5: Neural Network Training DB (Professional only) */}
+      {isProfessional && activeTab === 'neural-db' && (
         <NeuralDatabasePanel isProfessional={isProfessional} />
       )}
     </div>

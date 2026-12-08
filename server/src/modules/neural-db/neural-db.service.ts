@@ -213,6 +213,18 @@ export async function listNeuralSamples(filters: {
   return rows.map(formatNeuralSample);
 }
 
+export async function getNeuralSampleById(requesterId: string, sampleId: string) {
+  const row = await prisma.neuralTrainingSample.findUnique({
+    where: { id: sampleId },
+    include: neuralSampleInclude,
+  });
+  if (!row) throw notFound('Mẫu dữ liệu sóng não không tồn tại');
+  if (row.uploaderId !== requesterId) {
+    await assertVerifiedProfessional(requesterId);
+  }
+  return formatNeuralSample(row);
+}
+
 export async function createNeuralSample(uploaderId: string, input: CreateNeuralSampleInput) {
   const row = await prisma.neuralTrainingSample.create({
     data: {

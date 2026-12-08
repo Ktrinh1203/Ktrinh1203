@@ -48,7 +48,7 @@ export interface PatientEegSummaryViewProps {
   onSaveSimple: (note: string) => void;
   onSendToDoctor: (note: string) => void;
   onShareWithDoctor: (doctorUsername: string, note: string) => void;
-  onExportDoctorReport: () => void;
+  onExportDoctorReport: (note: string) => void;
   onViewSavedHistory?: () => void;
 }
 
@@ -184,12 +184,28 @@ export function buildPatientEegSummary(
   const rawTheta = Math.max(0, analysis.bandPowers.theta || 0);
   const rawAlpha = Math.max(0, analysis.bandPowers.alpha || 0);
   const rawBeta = Math.max(0, analysis.bandPowers.beta || 0);
-  const totalPower = rawDelta + rawTheta + rawAlpha + rawBeta || 1;
+  const rawSum = rawDelta + rawTheta + rawAlpha + rawBeta;
 
-  const deltaPct = Math.round((rawDelta / totalPower) * 100);
-  const thetaPct = Math.round((rawTheta / totalPower) * 100);
-  const alphaPct = Math.round((rawAlpha / totalPower) * 100);
-  const betaPct = Math.max(0, 100 - deltaPct - thetaPct - alphaPct);
+  let deltaPct = 0;
+  let thetaPct = 0;
+  let alphaPct = 0;
+  let betaPct = 0;
+  if (rawSum > 0) {
+    deltaPct = Math.round((rawDelta / rawSum) * 100);
+    thetaPct = Math.round((rawTheta / rawSum) * 100);
+    alphaPct = Math.round((rawAlpha / rawSum) * 100);
+    const partialSum = deltaPct + thetaPct + alphaPct;
+    if (partialSum > 100) {
+      // Scale down proportionally to keep total <= 100%
+      const scale = 100 / partialSum;
+      deltaPct = Math.floor(deltaPct * scale);
+      thetaPct = Math.floor(thetaPct * scale);
+      alphaPct = 100 - deltaPct - thetaPct;
+      betaPct = 0;
+    } else {
+      betaPct = 100 - partialSum;
+    }
+  }
 
   const states: PatientEegDerivedSummary['states'] = [
     {
@@ -438,6 +454,12 @@ export function PatientEegSummaryView({
   const [customDoctorUsername, setCustomDoctorUsername] = useState('');
   const [showDirectShare, setShowDirectShare] = useState(false);
   const sampleDropdownRef = useRef<HTMLDivElement | null>(null);
+
+  // Clear symptom note whenever the user switches to a different sample or uploads a new CSV
+  useEffect(() => {
+    setPatientNote('');
+    setShowDirectShare(false);
+  }, [sourceMode, selectedCaseId, csvFilename]);
 
   useEffect(() => {
     if (!sampleMenuOpen) return;
@@ -955,7 +977,7 @@ export function PatientEegSummaryView({
                     type="button"
                     size="sm"
                     variant="outline"
-                    onClick={onExportDoctorReport}
+                    onClick={() => onExportDoctorReport(patientNote)}
                     className="w-full justify-center rounded-xl border-[#DCE6DF] bg-white text-[#141413] hover:bg-[#F5FAF7] text-xs whitespace-nowrap"
                     icon={<FileDown className="size-3.5 text-[#15803D] shrink-0" aria-hidden />}
                   >

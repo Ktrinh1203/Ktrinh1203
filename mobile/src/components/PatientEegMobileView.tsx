@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   Activity,
   AlertCircle,
@@ -40,7 +40,7 @@ export interface PatientEegMobileViewProps {
   onSaveSimple: (note: string) => void;
   onSendToDoctor: (note: string) => void;
   onShareWithDoctor: (doctorUsername: string, note: string) => void;
-  onExportDoctorReport: () => void;
+  onExportDoctorReport: (note: string) => void;
   onOpenSavedTab: () => void;
 }
 
@@ -123,12 +123,27 @@ function buildMobilePatientSummary(
   const rawTheta = Math.max(0, analysis.bandPowers.theta || 0);
   const rawAlpha = Math.max(0, analysis.bandPowers.alpha || 0);
   const rawBeta = Math.max(0, analysis.bandPowers.beta || 0);
-  const totalPower = rawDelta + rawTheta + rawAlpha + rawBeta || 1;
+  const rawSum = rawDelta + rawTheta + rawAlpha + rawBeta;
 
-  const deltaPct = Math.round((rawDelta / totalPower) * 100);
-  const thetaPct = Math.round((rawTheta / totalPower) * 100);
-  const alphaPct = Math.round((rawAlpha / totalPower) * 100);
-  const betaPct = Math.max(0, 100 - deltaPct - thetaPct - alphaPct);
+  let deltaPct = 0;
+  let thetaPct = 0;
+  let alphaPct = 0;
+  let betaPct = 0;
+  if (rawSum > 0) {
+    deltaPct = Math.round((rawDelta / rawSum) * 100);
+    thetaPct = Math.round((rawTheta / rawSum) * 100);
+    alphaPct = Math.round((rawAlpha / rawSum) * 100);
+    const partialSum = deltaPct + thetaPct + alphaPct;
+    if (partialSum > 100) {
+      const scale = 100 / partialSum;
+      deltaPct = Math.floor(deltaPct * scale);
+      thetaPct = Math.floor(thetaPct * scale);
+      alphaPct = 100 - deltaPct - thetaPct;
+      betaPct = 0;
+    } else {
+      betaPct = 100 - partialSum;
+    }
+  }
 
   const states = [
     {
@@ -375,6 +390,12 @@ export function PatientEegMobileView({
   const [sampleSheetOpen, setSampleSheetOpen] = useState(false);
   const [patientNote, setPatientNote] = useState('');
   const [showDirectShare, setShowDirectShare] = useState(false);
+  const [customDoctorUsername, setCustomDoctorUsername] = useState('');
+
+  useEffect(() => {
+    setPatientNote('');
+    setShowDirectShare(false);
+  }, [analysisSource, caseId, csvFileName]);
 
   const summary = useMemo(
     () =>
@@ -712,7 +733,7 @@ export function PatientEegMobileView({
 
               <button
                 type="button"
-                onClick={onExportDoctorReport}
+                onClick={() => onExportDoctorReport(patientNote)}
                 className="flex items-center justify-center gap-1.5 h-11 rounded-full border border-[#DCE6DF] bg-white px-3 text-xs font-semibold text-[#15803D] cursor-pointer"
               >
                 <FileDown className="size-3.5" aria-hidden />
@@ -758,6 +779,29 @@ export function PatientEegMobileView({
                     </div>
                   );
                 })}
+                <div className="flex items-center gap-2 pt-1">
+                  <input
+                    type="text"
+                    value={customDoctorUsername}
+                    onChange={(e) => setCustomDoctorUsername(e.target.value)}
+                    placeholder="Hoặc nhập tài khoản bác sĩ (vd: dr_minh)..."
+                    aria-label="Tài khoản bác sĩ"
+                    className="flex-1 min-w-0 h-10 rounded-xl border border-[#DCE6DF] bg-white px-3 text-xs text-[#111827] focus:border-[#16A34A] focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    disabled={sharingDoctorBusy || !customDoctorUsername.trim()}
+                    onClick={() => {
+                      const clean = customDoctorUsername.trim().replace(/^@/, '');
+                      if (!clean) return;
+                      onShareWithDoctor(clean, patientNote);
+                      setCustomDoctorUsername('');
+                    }}
+                    className="shrink-0 h-10 rounded-xl border border-[#16A34A] bg-white px-3 text-xs font-semibold text-[#15803D] disabled:opacity-40 cursor-pointer"
+                  >
+                    Cấp quyền
+                  </button>
+                </div>
               </div>
             )}
           </section>

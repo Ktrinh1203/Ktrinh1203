@@ -74,8 +74,9 @@ export function ConsultPage() {
     if (paramCat && CATEGORIES.some((c) => c.id === paramCat)) return paramCat;
     return 'SLEEP_COGNITIVE';
   });
-  const [symptom, setSymptom] = useState('');
+  const [symptom, setSymptom] = useState(() => searchParams.get('note') || '');
   const [datasetId, setDatasetId] = useState(() => searchParams.get('datasetId') || '');
+  const [sampleId, setSampleId] = useState(() => searchParams.get('sampleId') || '');
   const [bounty, setBounty] = useState(30);
   const [formErr, setFormErr] = useState<string | null>(null);
 
@@ -88,14 +89,20 @@ export function ConsultPage() {
   useEffect(() => {
     const askParam = searchParams.get('ask');
     const datasetParam = searchParams.get('datasetId');
+    const sampleParam = searchParams.get('sampleId');
+    const noteParam = searchParams.get('note');
     const catParam = searchParams.get('category') as ClinicalCategory | null;
     if (datasetParam) setDatasetId(datasetParam);
+    if (sampleParam) setSampleId(sampleParam);
+    if (noteParam) setSymptom((prev) => (prev.trim() ? prev : noteParam));
     if (catParam && CATEGORIES.some((c) => c.id === catParam)) setCategory(catParam);
-    if (askParam === '1' || datasetParam) {
+    if (askParam === '1' || datasetParam || sampleParam) {
       setAskOpen(true);
       const next = new URLSearchParams(searchParams);
       next.delete('ask');
       next.delete('datasetId');
+      next.delete('sampleId');
+      next.delete('note');
       next.delete('category');
       setSearchParams(next, { replace: true });
     }
@@ -142,11 +149,13 @@ export function ConsultPage() {
         clinicalCategory: category,
         bountyCredits: bounty,
         datasetId: datasetId || undefined,
+        neuralSampleId: sampleId || undefined,
       }),
     onSuccess: () => {
       setTitle('');
       setSymptom('');
       setDatasetId('');
+      setSampleId('');
       setFormErr(null);
       setAskOpen(false);
       setScope('mine');
@@ -350,18 +359,25 @@ export function ConsultPage() {
 
           {(datasetsQuery.data?.datasets.length ?? 0) > 0 && (
             <select
-              aria-label="Đính kèm bản ghi EEG"
+              aria-label="Đính kèm bản đo sóng não"
               value={datasetId}
               onChange={(e) => setDatasetId(e.target.value)}
               className="w-full h-11 rounded-2xl border border-[#DCE6DF] bg-white px-3.5 text-xs text-[#111827]"
             >
-              <option value="">Đính kèm bản ghi EEG (tùy chọn)</option>
+              <option value="">Đính kèm bản đo sóng não (tùy chọn)</option>
               {datasetsQuery.data!.datasets.map((d) => (
                 <option key={d.id} value={d.id}>
-                  {d.title} ({d.patientCode})
+                  {isProfessional ? `${d.title} (${d.patientCode})` : `${d.title} (${d.date})`}
                 </option>
               ))}
             </select>
+          )}
+
+          {!isProfessional && (sampleId || datasetId) && (
+            <div className="flex items-center gap-1.5 rounded-xl border border-[#BBF7D0] bg-[#ECFDF3] px-3 py-2 text-[11.5px] font-medium text-[#15803D]">
+              <CheckCircle2 className="size-3.5 shrink-0" aria-hidden />
+              <span>Đã tự động đính kèm dữ liệu sóng não gốc cho bác sĩ đọc trực tiếp.</span>
+            </div>
           )}
 
           {/* Bounty Credit Pills */}

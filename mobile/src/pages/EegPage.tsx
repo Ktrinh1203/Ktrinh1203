@@ -11,6 +11,7 @@ import {
 import { Link, useNavigate } from 'react-router';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
+  Activity,
   AlertTriangle,
   ArrowLeft,
   ArrowRight,
@@ -2050,6 +2051,59 @@ function MobilePsdChart({
 // 7-Section HTML Report Export (Sample & CSV)
 // ---------------------------------------------------------------------------
 
+function buildFallbackMobileSvg(analysis: QeegAnalysisResult): string {
+  const wf = analysis.waveforms;
+  const channels = (wf.channels.length > 0 ? wf.channels : ['F3', 'F4', 'C3', 'C4', 'O1', 'O2']).slice(0, 8);
+  const times = wf.time;
+  const n = times.length;
+  if (n < 2) {
+    return '<div style="padding:14px;border:1px dashed #cbd5e1;color:#64748b;font-size:12px;">Bản ghi không có dữ liệu sóng để dựng biểu đồ.</div>';
+  }
+  const svgW = 760;
+  const labelW = 70;
+  const plotW = svgW - labelW - 14;
+  const laneH = 42;
+  const topPad = 14;
+  const bottomPad = 20;
+  const svgH = topPad + channels.length * laneH + bottomPad;
+  const step = Math.max(1, Math.floor(n / 360));
+  const t0 = times[0] ?? 0;
+  const tEnd = times[n - 1] ?? 10;
+  const dur = Math.max(0.1, tEnd - t0);
+
+  const gridLines = [0, 0.25, 0.5, 0.75, 1]
+    .map((f) => {
+      const x = (labelW + f * plotW).toFixed(1);
+      const sec = (t0 + f * dur).toFixed(1);
+      return `<line x1="${x}" y1="${topPad}" x2="${x}" y2="${svgH - bottomPad}" stroke="#e2e8f0" stroke-width="1"/><text x="${x}" y="${svgH - 6}" text-anchor="middle" font-size="9" font-family="Consolas,monospace" fill="#475569">${sec}s</text>`;
+    })
+    .join('');
+
+  const lanes = channels
+    .map((ch, idx) => {
+      const cy = topPad + idx * laneH + laneH / 2;
+      const arr = wf.filtered[ch] ?? wf.raw?.[ch] ?? [];
+      let maxAbs = 50;
+      for (let i = 0; i < arr.length; i += step) {
+        const a = Math.abs(arr[i] ?? 0);
+        if (Number.isFinite(a) && a > maxAbs) maxAbs = a;
+      }
+      const scaleUv = Math.min(200, Math.max(50, maxAbs * 1.1));
+      const pxPerUv = (laneH * 0.38) / scaleUv;
+      const cmds: string[] = [];
+      for (let i = 0; i < Math.min(n, arr.length); i += step) {
+        const x = labelW + ((times[i]! - t0) / dur) * plotW;
+        const v = Math.max(-scaleUv, Math.min(scaleUv, arr[i] ?? 0));
+        const y = cy - v * pxPerUv;
+        cmds.push(`${cmds.length === 0 ? 'M' : 'L'}${x.toFixed(1)},${y.toFixed(1)}`);
+      }
+      return `<line x1="${labelW}" y1="${cy.toFixed(1)}" x2="${svgW - 14}" y2="${cy.toFixed(1)}" stroke="#f1f5f9" stroke-width="1"/><text x="10" y="${(cy + 3.5).toFixed(1)}" font-size="11" font-weight="700" font-family="Consolas,monospace" fill="#0f172a">${escapeHtml(ch)}</text><path d="${cmds.join(' ')}" fill="none" stroke="#1e3a5f" stroke-width="1.25" stroke-linejoin="round"/>`;
+    })
+    .join('');
+
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${svgW} ${svgH}" style="width:100%;height:auto;display:block;background:#ffffff;border:1px solid #cbd5e1;border-radius:6px;"><rect width="${svgW}" height="${svgH}" fill="#ffffff"/><rect width="${labelW}" height="${svgH}" fill="#f8fafc"/><line x1="${labelW}" y1="0" x2="${labelW}" y2="${svgH}" stroke="#cbd5e1" stroke-width="1"/>${gridLines}${lanes}</svg>`;
+}
+
 function exportMobileClinicalReport(params: {
   analysis: QeegAnalysisResult;
   subjectCode: string;
@@ -2067,6 +2121,8 @@ function exportMobileClinicalReport(params: {
   reviewerName: string;
   reviewerUsername: string;
   isVerifiedReviewer: boolean;
+  exportedByPatient?: boolean;
+  patientNote?: string;
   aiSuppressed: boolean;
   hasValidChannels: boolean;
   suppressionReasonVi: string;
@@ -2089,14 +2145,15 @@ function exportMobileClinicalReport(params: {
     reviewerName,
     reviewerUsername,
     isVerifiedReviewer,
+    exportedByPatient = false,
+    patientNote = '',
     aiSuppressed,
     hasValidChannels,
     suppressionReasonVi,
     svgElement,
   } = params;
 
-  let svgMarkup =
-    '<div style="padding:14px;border:1px dashed #cbd5e1;color:#64748b;font-size:12px;">Không chụp được SVG sóng não.</div>';
+  let svgMarkup = buildFallbackMobileSvg(analysis);
   if (svgElement) {
     const clone = svgElement.cloneNode(true) as SVGSVGElement;
     clone.removeAttribute('class');
@@ -2156,7 +2213,7 @@ function exportMobileClinicalReport(params: {
     </div>
 
     ${isDemonstrationData ? '<div class="banner">DỮ LIỆU MÔ PHỎNG — CHỈ MINH HỌA, KHÔNG DÙNG CHO QUYẾT ĐỊNH LÂM SÀNG</div>' : ''}
-    ${!isConfirmed ? '<div class="draft">BẢN NHÁP CHƯA CÓ CHỮ KÝ XÁC NHẬN CỦA BÁC SĨ</div>' : ''}
+    ${exportedByPatient ? '<div class="draft">HỒ SƠ SÓNG NÃO DO NGƯỜI DÙNG XUẤT ĐỂ GỬI BÁC SĨ CHUYÊN KHOA — CHƯA CÓ NHẬN ĐỊNH CỦA BÁC SĨ</div>' : !isConfirmed ? '<div class="draft">BẢN NHÁP CHƯA CÓ CHỮ KÝ XÁC NHẬN CỦA BÁC SĨ</div>' : ''}
     ${aiSuppressed ? `<div class="banner">TÍN HIỆU KHÔNG ĐẠT CHUẨN KỸ THUẬT — ${escapeHtml(suppressionReasonVi)}</div>` : ''}
 
     <h2>1. Thông tin Định danh &amp; Metadata Bản ghi</h2>
@@ -2165,6 +2222,7 @@ function exportMobileClinicalReport(params: {
       <tr><th>Thời lượng / Khả dụng</th><td class="mono">${totalDurationSec.toFixed(1)} s (${usableDurationSec.toFixed(1)} s)</td><th>Số kênh</th><td>${recordedChannels.length} kênh (${escapeHtml(recordedChannels.join(', '))})${unavailableChannels.length ? ` · Không đo: ${escapeHtml(unavailableChannels.join(', '))}` : ''}</td></tr>
       <tr><th>Tham chiếu &amp; Bộ lọc</th><td>${escapeHtml(analysis.filterConfig?.reference || 'CAR')} · ${escapeHtml(filterDescription)}</td><th>Trở kháng điện cực</th><td>Chưa có dữ liệu (Not available)</td></tr>
       <tr><th>Last Known Well</th><td colspan="3">${escapeHtml(review.lastKnownWellText.trim() || 'Chưa có dữ liệu')}</td></tr>
+      ${patientNote.trim() ? `<tr><th>Ghi chú triệu chứng người đo</th><td colspan="3">${escapeHtml(patientNote.trim())}</td></tr>` : ''}
     </tbody></table>
 
     <h2>2. Chất lượng Tín hiệu Từng Kênh</h2>
@@ -2200,8 +2258,8 @@ function exportMobileClinicalReport(params: {
       <p><strong>Đánh giá nhiễu &amp; giới hạn kỹ thuật:</strong><br/>${escapeHtml(review.artifactAndTechnicalLimits.trim() || '(Chưa nhập)')}</p>
       <p><strong>Kết luận &amp; Đề xuất theo dõi:</strong><br/>${escapeHtml(review.conclusionAndPlan.trim() || '(Chưa nhập)')}</p>
       <hr style="border:none;border-top:1px solid #bbf7d0;margin:8px 0;" />
-      <div><strong>Người đọc:</strong> ${escapeHtml(review.confirmedByName || reviewerName)} (@${escapeHtml(review.confirmedByUsername || reviewerUsername)})${isVerifiedReviewer ? ' · Đã xác minh' : ''}</div>
-      <div><strong>Trạng thái:</strong> ${isConfirmed ? `Đã xác nhận lúc ${escapeHtml(confirmedAtStr)}` : 'BẢN NHÁP CHƯA XÁC NHẬN'}</div>
+      <div>${exportedByPatient ? `<strong>Người cung cấp bản ghi:</strong> ${escapeHtml(reviewerName)} (@${escapeHtml(reviewerUsername)}) · <strong>Bác sĩ đọc:</strong> Chưa có bác sĩ tiếp nhận` : `<strong>Người đọc:</strong> ${escapeHtml(review.confirmedByName || reviewerName)} (@${escapeHtml(review.confirmedByUsername || reviewerUsername)})${isVerifiedReviewer ? ' · Đã xác minh' : ''}`}</div>
+      <div><strong>Trạng thái:</strong> ${exportedByPatient ? 'CHỜ BÁC SĨ CHUYÊN KHOA ĐỌC &amp; XÁC NHẬN' : isConfirmed ? `Đã xác nhận lúc ${escapeHtml(confirmedAtStr)}` : 'BẢN NHÁP CHƯA XÁC NHẬN'}</div>
     </div>
 
     <h2>7. Khuyến nghị Quy trình &amp; Tuyên bố Giới hạn Hệ 6 Kênh</h2>
@@ -2435,6 +2493,7 @@ export function EegPage() {
   const [saveNote, setSaveNote] = useState('');
   const [deidentifiedConfirmed, setDeidentifiedConfirmed] = useState(true);
   const [savedDatasetId, setSavedDatasetId] = useState<string | null>(null);
+  const [savedSampleId, setSavedSampleId] = useState<string | null>(null);
   const [saveFeedback, setSaveFeedback] = useState<{ kind: 'ok' | 'err'; text: string } | null>(
     null,
   );
@@ -2504,6 +2563,7 @@ export function EegPage() {
       setErr(null);
       setSelectedInterval(null);
       setSavedDatasetId(null);
+      setSavedSampleId(null);
       setSharedDoctorUsernames([]);
       setSaveFeedback(null);
       setReviewFeedback(null);
@@ -2920,8 +2980,9 @@ export function EegPage() {
     });
   };
 
-  const handleExportReport = () => {
+  const handleExportReport = (opts?: { exportedByPatient?: boolean; patientNote?: string }) => {
     if (!analysis || !derived) return;
+    const isPatientExport = Boolean(opts?.exportedByPatient);
     const outcome = exportMobileClinicalReport({
       analysis,
       subjectCode: saveSubjectCode || (analysisSource === 'csv' && csvFileName ? csvFileName : analysis.caseId),
@@ -2936,29 +2997,43 @@ export function EegPage() {
       annotations: derived.annotations,
       bsiPairs: derived.bsiPairs,
       review: reviewState,
-      reviewerName: user?.displayName ?? 'Bác sĩ đọc ca',
-      reviewerUsername: user?.username ?? 'physician',
+      reviewerName: user?.displayName ?? (isPatientExport ? 'Người dùng' : 'Bác sĩ đọc ca'),
+      reviewerUsername: user?.username ?? (isPatientExport ? 'patient' : 'physician'),
       isVerifiedReviewer: derived.isVerifiedReviewer,
+      exportedByPatient: isPatientExport,
+      patientNote: opts?.patientNote ?? '',
       aiSuppressed: derived.aiSuppressedByQuality,
       hasValidChannels: derived.hasValidChannels,
       suppressionReasonVi: derived.suppressionReasonVi,
       svgElement: waveformSvgRef.current,
     });
-    setReviewFeedback({
-      kind: 'ok',
-      text:
-        outcome === 'opened'
-          ? 'Đã mở & tải báo cáo HTML lâm sàng 7 mục kèm ảnh sóng SVG.'
-          : 'Đã tải xuống báo cáo HTML lâm sàng 7 mục kèm ảnh sóng SVG.',
-    });
+    if (isPatientExport) {
+      setSaveFeedback({
+        kind: 'ok',
+        text:
+          outcome === 'opened'
+            ? 'Đã mở & tải báo cáo đầy đủ kèm hình ảnh sóng não để bạn mang đi khám / gửi bác sĩ.'
+            : 'Đã tải xuống báo cáo đầy đủ kèm hình ảnh sóng não để bạn mang đi khám / gửi bác sĩ.',
+      });
+    } else {
+      setReviewFeedback({
+        kind: 'ok',
+        text:
+          outcome === 'opened'
+            ? 'Đã mở & tải báo cáo HTML lâm sàng 7 mục kèm ảnh sóng SVG.'
+            : 'Đã tải xuống báo cáo HTML lâm sàng 7 mục kèm ảnh sóng SVG.',
+      });
+    }
   };
 
-  const ensureSavedForPatient = async (patientNote: string): Promise<string> => {
+  const ensureSavedForPatient = async (
+    patientNote: string,
+  ): Promise<{ datasetId: string; sampleId: string }> => {
     if (!analysis) {
       throw new Error('Chưa có kết quả đo sóng não để lưu.');
     }
-    if (savedDatasetId) {
-      return savedDatasetId;
+    if (savedDatasetId && savedSampleId) {
+      return { datasetId: savedDatasetId, sampleId: savedSampleId };
     }
     const friendlyTitle =
       analysisSource === 'csv' && csvFileName
@@ -2978,8 +3053,9 @@ export function EegPage() {
       analysis,
     });
     setSavedDatasetId(res.dataset.id);
+    setSavedSampleId(res.sample.id);
     void queryClient.invalidateQueries({ queryKey: ['eeg-datasets'] });
-    return res.dataset.id;
+    return { datasetId: res.dataset.id, sampleId: res.sample.id };
   };
 
   const handlePatientSaveSimple = async (patientNote: string) => {
@@ -3004,9 +3080,12 @@ export function EegPage() {
     setSendingToDoctorBusy(true);
     setSaveFeedback(null);
     try {
-      const datasetId = await ensureSavedForPatient(patientNote);
+      const { datasetId, sampleId } = await ensureSavedForPatient(patientNote);
+      const noteQuery = patientNote.trim()
+        ? `&note=${encodeURIComponent(patientNote.trim().slice(0, 500))}`
+        : '';
       navigate(
-        `/consult?ask=1&datasetId=${encodeURIComponent(datasetId)}&category=${encodeURIComponent(analysis.clinicalCategory)}`,
+        `/consult?ask=1&sampleId=${encodeURIComponent(sampleId)}&datasetId=${encodeURIComponent(datasetId)}&category=${encodeURIComponent(analysis.clinicalCategory)}${noteQuery}`,
       );
     } catch (e) {
       setSaveFeedback({ kind: 'err', text: errorMessage(e) });
@@ -3022,7 +3101,7 @@ export function EegPage() {
     setSharingDoctorBusy(true);
     setSaveFeedback(null);
     try {
-      const datasetId = await ensureSavedForPatient(patientNote);
+      const { datasetId } = await ensureSavedForPatient(patientNote);
       await eegDatasetsApi.grantConsent(datasetId, clean);
       setSharedDoctorUsernames((prev) => (prev.includes(clean) ? prev : [...prev, clean]));
       void queryClient.invalidateQueries({ queryKey: ['eeg-datasets'] });
@@ -3106,7 +3185,9 @@ export function EegPage() {
               onShareWithDoctor={(doc, note) => {
                 void handlePatientShareWithDoctor(doc, note);
               }}
-              onExportDoctorReport={handleExportReport}
+              onExportDoctorReport={(note) =>
+                handleExportReport({ exportedByPatient: true, patientNote: note })
+              }
               onOpenSavedTab={() => setSubTab('saved')}
             />
           ) : (
@@ -4205,7 +4286,7 @@ export function EegPage() {
 
                         <button
                           type="button"
-                          onClick={handleExportReport}
+                          onClick={() => handleExportReport()}
                           className="flex items-center justify-center gap-1.5 h-11 rounded-full border border-[#DCE6DF] bg-white text-xs font-semibold text-[#15803D] cursor-pointer"
                         >
                           <FileDown className="size-3.5" aria-hidden />
@@ -4518,7 +4599,7 @@ export function EegPage() {
                     ) : (
                       <>
                         <h2 className="text-[14px] font-bold text-[#111827] truncate">
-                          Thiết bị đo sóng não · {primaryDevice.sampleRateSps} Hz
+                          Thiết bị đo sóng não cá nhân
                         </h2>
                         <p className="mt-0.5 text-xs text-[#5B6860]">
                           {demoStreaming ? 'Đang chạy mô phỏng trực tiếp' : 'Sẵn sàng mô phỏng 1 chạm'}
@@ -4763,24 +4844,54 @@ export function EegPage() {
 
               {activeDataset && datasetPreview && (
                 <div className="space-y-2.5 pt-1">
-                  {!isProfessional && (
-                    <Link
-                      to={`/consult?ask=1&datasetId=${encodeURIComponent(activeDataset.id)}`}
-                      className="flex w-full items-center justify-center gap-2 h-11 rounded-full bg-[#16A34A] text-xs font-semibold text-white"
-                    >
-                      <Stethoscope className="size-4" aria-hidden />
-                      <span>Gửi hỏi Bác sĩ về bản ghi này</span>
-                    </Link>
-                  )}
-                  <CompactWaveform
-                    waveforms={datasetPreview}
-                    dark={isProfessional}
-                    plainLanguage={!isProfessional}
-                  />
-                  {activeDataset.clinicalNote && (
-                    <p className="rounded-2xl border border-[#DCE6DF] bg-white px-3.5 py-3 text-xs leading-relaxed text-[#374151]">
-                      {activeDataset.clinicalNote}
-                    </p>
+                  {!isProfessional ? (
+                    <>
+                      <Link
+                        to={`/consult?ask=1&datasetId=${encodeURIComponent(activeDataset.id)}`}
+                        className="flex w-full items-center justify-center gap-2 h-11 rounded-full bg-[#16A34A] text-xs font-semibold text-white"
+                      >
+                        <Stethoscope className="size-4" aria-hidden />
+                        <span>Gửi hỏi Bác sĩ về bản ghi này</span>
+                      </Link>
+                      {activeDataset.clinicalNote && (
+                        <p className="rounded-2xl border border-[#DCE6DF] bg-white px-3.5 py-3 text-xs leading-relaxed text-[#374151]">
+                          <strong className="text-[#111827]">Ghi chú: </strong>
+                          {activeDataset.clinicalNote}
+                        </p>
+                      )}
+                      <details className="group rounded-2xl border border-[#DCE6DF] bg-white overflow-hidden">
+                        <summary className="list-none cursor-pointer px-4 py-3 flex items-center justify-between gap-2 text-xs font-semibold text-[#111827]">
+                          <span className="inline-flex items-center gap-2">
+                            <Activity className="size-4 text-[#15803D]" aria-hidden />
+                            <span>Xem hình ảnh sóng não minh họa (không bắt buộc)</span>
+                          </span>
+                          <ChevronDown
+                            className="size-4 text-[#5B6860] shrink-0 transition-transform group-open:rotate-180"
+                            aria-hidden
+                          />
+                        </summary>
+                        <div className="border-t border-[#EDF3EF] p-3 bg-[#FAFDFB]">
+                          <CompactWaveform
+                            waveforms={datasetPreview}
+                            dark={false}
+                            plainLanguage={true}
+                          />
+                        </div>
+                      </details>
+                    </>
+                  ) : (
+                    <>
+                      <CompactWaveform
+                        waveforms={datasetPreview}
+                        dark={true}
+                        plainLanguage={false}
+                      />
+                      {activeDataset.clinicalNote && (
+                        <p className="rounded-2xl border border-[#DCE6DF] bg-white px-3.5 py-3 text-xs leading-relaxed text-[#374151]">
+                          {activeDataset.clinicalNote}
+                        </p>
+                      )}
+                    </>
                   )}
                 </div>
               )}
@@ -4793,7 +4904,7 @@ export function EegPage() {
       <BottomSheet
         open={addRecOpen}
         onClose={() => setAddRecOpen(false)}
-        title="Lưu bản ghi EEG"
+        title={isProfessional ? 'Lưu bản ghi EEG' : 'Thêm bản ghi sóng não'}
         headerRight={
           <button
             type="button"

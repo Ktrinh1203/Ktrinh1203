@@ -127,8 +127,8 @@ export function ConsultationsPage() {
     return isProfessional && canAccessProfessionalMode ? 'queue' : 'mine';
   });
 
-  const [categoryFilter, setCategoryFilter] = useState<string>(
-    searchParams.get('category') || 'ALL',
+  const [categoryFilter, setCategoryFilter] = useState<string>(() =>
+    searchParams.get('ask') === '1' ? 'ALL' : searchParams.get('category') || 'ALL',
   );
   const [statusFilter, setStatusFilter] = useState<string>('ALL');
 
@@ -146,7 +146,7 @@ export function ConsultationsPage() {
     }
     return 'SLEEP_COGNITIVE';
   });
-  const [symptomSummary, setSymptomSummary] = useState('');
+  const [symptomSummary, setSymptomSummary] = useState(() => searchParams.get('note') || '');
   const [selectedSampleId, setSelectedSampleId] = useState<string>(
     searchParams.get('sampleId') || '',
   );
@@ -203,8 +203,19 @@ export function ConsultationsPage() {
     const askParam = searchParams.get('ask');
     const sampleParam = searchParams.get('sampleId');
     const datasetParam = searchParams.get('datasetId');
+    const noteParam = searchParams.get('note');
+    const catParam = searchParams.get('category');
     if (sampleParam) setSelectedSampleId(sampleParam);
     if (datasetParam) setSelectedDatasetId(datasetParam);
+    if (noteParam) setSymptomSummary((prev) => (prev.trim() ? prev : noteParam));
+    if (
+      catParam === 'VASCULAR_STROKE' ||
+      catParam === 'EPILEPSY_ICU' ||
+      catParam === 'SLEEP_COGNITIVE' ||
+      catParam === 'HARDWARE_BCI'
+    ) {
+      setClinicalCategory(catParam);
+    }
     if (askParam === '1' || sampleParam || datasetParam) setShowAskModal(true);
   }, [searchParams]);
 
@@ -213,12 +224,15 @@ export function ConsultationsPage() {
     if (
       searchParams.has('ask') ||
       searchParams.has('sampleId') ||
-      searchParams.has('datasetId')
+      searchParams.has('datasetId') ||
+      searchParams.has('note')
     ) {
       const next = new URLSearchParams(searchParams);
       next.delete('ask');
       next.delete('sampleId');
       next.delete('datasetId');
+      next.delete('note');
+      next.delete('category');
       setSearchParams(next, { replace: true });
     }
   };
@@ -729,17 +743,24 @@ export function ConsultationsPage() {
 
                 {/* Single-line EEG Summary (if attached) */}
                 {ticket.neuralSample ? (
-                  <p className="text-xs font-mono text-[#575652] tabular-nums truncate">
-                    <Activity className="inline size-3.5 text-[#16A34A] mr-1.5 -mt-0.5" aria-hidden />
-                    {ticket.neuralSample.subjectCode} ·{' '}
-                    {isProfessional
-                      ? `DAR ${ticket.neuralSample.dar.toFixed(2)} · BSI ${ticket.neuralSample.bsi.toFixed(2)} · TAR ${ticket.neuralSample.tar.toFixed(2)}`
-                      : `Sóng chậm ${ticket.neuralSample.dar.toFixed(2)} · Cân bằng ${ticket.neuralSample.bsi.toFixed(2)} · Mệt mỏi ${ticket.neuralSample.tar.toFixed(2)}`}
-                  </p>
+                  isProfessional ? (
+                    <p className="text-xs font-mono text-[#575652] tabular-nums truncate">
+                      <Activity className="inline size-3.5 text-[#16A34A] mr-1.5 -mt-0.5" aria-hidden />
+                      {ticket.neuralSample.subjectCode} · DAR {ticket.neuralSample.dar.toFixed(2)} · BSI{' '}
+                      {ticket.neuralSample.bsi.toFixed(2)} · TAR {ticket.neuralSample.tar.toFixed(2)}
+                    </p>
+                  ) : (
+                    <p className="text-xs text-[#15803D] font-medium truncate">
+                      <Activity className="inline size-3.5 text-[#16A34A] mr-1.5 -mt-0.5" aria-hidden />
+                      Đã đính kèm bản ghi sóng não cho bác sĩ · Độ rõ{' '}
+                      {Math.round(ticket.neuralSample.signalQualityScore * 100)}% · Cân bằng 2 bên{' '}
+                      {Math.max(0, Math.min(100, Math.round((1 - ticket.neuralSample.bsi) * 100)))}%
+                    </p>
+                  )
                 ) : ticket.datasetId ? (
-                  <p className="text-xs font-mono text-[#575652] truncate">
+                  <p className="text-xs text-[#575652] truncate">
                     <Paperclip className="inline size-3.5 text-[#16A34A] mr-1.5 -mt-0.5" aria-hidden />
-                    Hồ sơ EEG: {ticket.datasetId}
+                    {isProfessional ? `Hồ sơ EEG: ${ticket.datasetId}` : 'Đã đính kèm bản ghi sóng não cá nhân'}
                   </p>
                 ) : null}
 
@@ -896,55 +917,97 @@ export function ConsultationsPage() {
                       )}
                     >
                       {selectedDatasetId === latestDataset.id
-                        ? `✓ Đã chọn: ${latestDataset.patientCode}`
-                        : `Đính kèm bản ghi gần nhất (${latestDataset.patientCode})`}
+                        ? isProfessional
+                          ? `✓ Đã chọn: ${latestDataset.patientCode}`
+                          : '✓ Đã đính kèm bản đo gần nhất'
+                        : isProfessional
+                          ? `Đính kèm bản ghi gần nhất (${latestDataset.patientCode})`
+                          : 'Đính kèm bản đo gần nhất'}
                     </button>
                   )}
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <Field label="Hồ sơ EEG của tôi" htmlFor="consult-dataset">
-                    <select
-                      id="consult-dataset"
-                      value={selectedDatasetId}
-                      onChange={(e) => setSelectedDatasetId(e.target.value)}
-                      className="h-9.5 w-full rounded-lg border border-[#DCE6DF] bg-white px-3 text-xs text-[#141413] focus:border-[#16A34A] focus-visible:outline-none"
-                    >
-                      <option value="">-- Không đính kèm --</option>
-                      {myDatasets.map((ds) => (
-                        <option key={ds.id} value={ds.id}>
-                          {ds.patientCode} · {ds.title} ({ds.channelsCount} kênh)
-                        </option>
-                      ))}
-                    </select>
-                  </Field>
+                {isProfessional ? (
+                  <>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <Field label="Hồ sơ EEG của tôi" htmlFor="consult-dataset">
+                        <select
+                          id="consult-dataset"
+                          value={selectedDatasetId}
+                          onChange={(e) => setSelectedDatasetId(e.target.value)}
+                          className="h-9.5 w-full rounded-lg border border-[#DCE6DF] bg-white px-3 text-xs text-[#141413] focus:border-[#16A34A] focus-visible:outline-none"
+                        >
+                          <option value="">-- Không đính kèm --</option>
+                          {myDatasets.map((ds) => (
+                            <option key={ds.id} value={ds.id}>
+                              {ds.patientCode} · {ds.title} ({ds.channelsCount} kênh)
+                            </option>
+                          ))}
+                        </select>
+                      </Field>
 
-                  <Field label="Mẫu qEEG tham khảo" htmlFor="consult-sample">
-                    <select
-                      id="consult-sample"
-                      value={selectedSampleId}
-                      onChange={(e) => setSelectedSampleId(e.target.value)}
-                      className="h-9.5 w-full rounded-lg border border-[#DCE6DF] bg-white px-3 text-xs text-[#141413] focus:border-[#16A34A] focus-visible:outline-none"
-                    >
-                      <option value="">-- Không đính kèm --</option>
-                      {samples.map((s) => (
-                        <option key={s.id} value={s.id}>
-                          {s.subjectCode} · {CATEGORY_MAP[s.clinicalCategory]?.shortLabel ?? s.clinicalCategory}
-                        </option>
-                      ))}
-                    </select>
-                  </Field>
-                </div>
+                      <Field label="Mẫu qEEG tham khảo" htmlFor="consult-sample">
+                        <select
+                          id="consult-sample"
+                          value={selectedSampleId}
+                          onChange={(e) => setSelectedSampleId(e.target.value)}
+                          className="h-9.5 w-full rounded-lg border border-[#DCE6DF] bg-white px-3 text-xs text-[#141413] focus:border-[#16A34A] focus-visible:outline-none"
+                        >
+                          <option value="">-- Không đính kèm --</option>
+                          {samples.map((s) => (
+                            <option key={s.id} value={s.id}>
+                              {s.subjectCode} · {CATEGORY_MAP[s.clinicalCategory]?.shortLabel ?? s.clinicalCategory}
+                            </option>
+                          ))}
+                        </select>
+                      </Field>
+                    </div>
 
-                {selectedSample && (
-                  <div className="rounded-lg border border-[#DCE6DF] bg-white p-2.5 text-[11px] font-mono tabular-nums flex flex-wrap items-center justify-between gap-2 text-[#575652]">
-                    <span>
-                      {selectedSample.subjectCode}: DAR {selectedSample.dar.toFixed(2)} · BSI {selectedSample.bsi.toFixed(2)} · TAR {selectedSample.tar.toFixed(2)}
-                    </span>
-                    {(selectedSample.bsi >= 0.22 || selectedSample.dar >= 3.2) && (
-                      <span className="font-sans font-semibold text-red-700">
-                        Bất thường sóng chậm/bất đối xứng — Nếu có triệu chứng cấp, gọi 115
-                      </span>
+                    {selectedSample && (
+                      <div className="rounded-lg border border-[#DCE6DF] bg-white p-2.5 text-[11px] font-mono tabular-nums flex flex-wrap items-center justify-between gap-2 text-[#575652]">
+                        <span>
+                          {selectedSample.subjectCode}: DAR {selectedSample.dar.toFixed(2)} · BSI {selectedSample.bsi.toFixed(2)} · TAR {selectedSample.tar.toFixed(2)}
+                        </span>
+                        {(selectedSample.bsi >= 0.22 || selectedSample.dar >= 3.2) && (
+                          <span className="font-sans font-semibold text-red-700">
+                            Bất thường sóng chậm/bất đối xứng — Nếu có triệu chứng cấp, gọi 115
+                          </span>
+                        )}
+                      </div>
+                    )}
+                  </>
+                ) : (
+                  <div className="space-y-2.5">
+                    <Field label="Chọn bản đo sóng não muốn gửi bác sĩ" htmlFor="consult-dataset">
+                      <select
+                        id="consult-dataset"
+                        value={selectedDatasetId}
+                        onChange={(e) => setSelectedDatasetId(e.target.value)}
+                        className="h-9.5 w-full rounded-lg border border-[#DCE6DF] bg-white px-3 text-xs text-[#141413] focus:border-[#16A34A] focus-visible:outline-none"
+                      >
+                        <option value="">-- Không đính kèm bản đo --</option>
+                        {myDatasets.map((ds) => (
+                          <option key={ds.id} value={ds.id}>
+                            {ds.title} ({ds.date})
+                          </option>
+                        ))}
+                      </select>
+                    </Field>
+
+                    {(selectedSampleId || selectedDatasetId) && (
+                      <div className="rounded-lg border border-[#BBF7D0] bg-[#ECFDF3] px-3 py-2 text-xs text-[#15803D] flex items-center justify-between gap-2 flex-wrap">
+                        <span className="font-medium inline-flex items-center gap-1.5">
+                          <CheckCircle2 className="size-3.5 shrink-0" aria-hidden />
+                          <span>
+                            Đã tự động đính kèm dữ liệu sóng não gốc đầy đủ để bác sĩ đọc trực tiếp.
+                          </span>
+                        </span>
+                        {selectedSample && (selectedSample.bsi >= 0.22 || selectedSample.dar >= 3.2) && (
+                          <span className="font-semibold text-red-700">
+                            Lưu ý: Nếu có triệu chứng đột ngột (yếu tay chân, nói khó), hãy gọi 115 ngay.
+                          </span>
+                        )}
+                      </div>
                     )}
                   </div>
                 )}
@@ -1104,98 +1167,126 @@ export function ConsultationsPage() {
                   </p>
                 </div>
 
-                {/* Full 5-Metric qEEG Table */}
+                {/* Full 5-Metric qEEG Table (Professional) / Plain-language Summary (General User) */}
                 {ticket.neuralSample && (
-                  <div className="rounded-xl border border-[#DCE6DF] bg-[#F5FAF7] p-4 space-y-3">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex items-center gap-2 text-xs font-semibold text-[#141413]">
-                        <Activity className="size-4 text-[#16A34A]" aria-hidden />
-                        <span>
-                          Bản ghi qEEG đính kèm:{' '}
-                          <span className="font-mono text-[#15803D]">
-                            {ticket.neuralSample.subjectCode}
+                  isProfessional ? (
+                    <div className="rounded-xl border border-[#DCE6DF] bg-[#F5FAF7] p-4 space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 text-xs font-semibold text-[#141413]">
+                          <Activity className="size-4 text-[#16A34A]" aria-hidden />
+                          <span>
+                            Bản ghi qEEG đính kèm:{' '}
+                            <span className="font-mono text-[#15803D]">
+                              {ticket.neuralSample.subjectCode}
+                            </span>
                           </span>
-                        </span>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <Link
+                            to={getWorkstationTo(ticket)}
+                            className="inline-flex items-center gap-1 rounded-lg border border-[#DCE6DF] bg-white px-2.5 py-1 text-[11px] font-medium text-[#141413] hover:bg-[#EFF6F1] transition-colors"
+                          >
+                            <span>Soi trên Trạm qEEG</span>
+                            <ArrowUpRight className="size-3" aria-hidden />
+                          </Link>
+                          <Link
+                            to="/eeg-hub"
+                            className="inline-flex items-center gap-1 rounded-lg border border-[#DCE6DF] bg-white px-2.5 py-1 text-[11px] font-medium text-[#575652] hover:text-[#15803D]"
+                          >
+                            <span>Mở EEG Hub</span>
+                          </Link>
+                        </div>
                       </div>
-                      <div className="flex items-center gap-2">
-                        <Link
-                          to={getWorkstationTo(ticket)}
-                          className="inline-flex items-center gap-1 rounded-lg border border-[#DCE6DF] bg-white px-2.5 py-1 text-[11px] font-medium text-[#141413] hover:bg-[#EFF6F1] transition-colors"
-                        >
-                          <span>Soi trên Trạm qEEG</span>
-                          <ArrowUpRight className="size-3" aria-hidden />
-                        </Link>
-                        <Link
-                          to="/eeg-hub"
-                          className="inline-flex items-center gap-1 rounded-lg border border-[#DCE6DF] bg-white px-2.5 py-1 text-[11px] font-medium text-[#575652] hover:text-[#15803D]"
-                        >
-                          <span>Mở EEG Hub</span>
-                        </Link>
-                      </div>
-                    </div>
 
-                    <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 text-xs font-mono tabular-nums">
-                      <div className="rounded-lg bg-white border border-[#DCE6DF] px-2.5 py-1.5">
-                        <span className="block text-[10px] text-[#6E6D68] font-sans">
-                          {isProfessional ? 'DAR (δ/α)' : 'Sóng chậm'}
-                        </span>
-                        <span
-                          className={cn(
-                            'font-semibold',
-                            ticket.neuralSample.dar >= 3.2 ? 'text-red-700' : 'text-[#141413]',
-                          )}
-                        >
-                          {ticket.neuralSample.dar.toFixed(2)}
-                        </span>
+                      <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 text-xs font-mono tabular-nums">
+                        <div className="rounded-lg bg-white border border-[#DCE6DF] px-2.5 py-1.5">
+                          <span className="block text-[10px] text-[#6E6D68] font-sans">DAR (δ/α)</span>
+                          <span
+                            className={cn(
+                              'font-semibold',
+                              ticket.neuralSample.dar >= 3.2 ? 'text-red-700' : 'text-[#141413]',
+                            )}
+                          >
+                            {ticket.neuralSample.dar.toFixed(2)}
+                          </span>
+                        </div>
+                        <div className="rounded-lg bg-white border border-[#DCE6DF] px-2.5 py-1.5">
+                          <span className="block text-[10px] text-[#6E6D68] font-sans">BSI (L/R)</span>
+                          <span
+                            className={cn(
+                              'font-semibold',
+                              ticket.neuralSample.bsi >= 0.22 ? 'text-red-700' : 'text-[#141413]',
+                            )}
+                          >
+                            {ticket.neuralSample.bsi.toFixed(2)}
+                          </span>
+                        </div>
+                        <div className="rounded-lg bg-white border border-[#DCE6DF] px-2.5 py-1.5">
+                          <span className="block text-[10px] text-[#6E6D68] font-sans">TAR (θ/α)</span>
+                          <span className="font-semibold text-[#141413]">
+                            {ticket.neuralSample.tar.toFixed(2)}
+                          </span>
+                        </div>
+                        <div className="rounded-lg bg-white border border-[#DCE6DF] px-2.5 py-1.5">
+                          <span className="block text-[10px] text-[#6E6D68] font-sans">wPLI</span>
+                          <span className="font-semibold text-[#141413]">
+                            {ticket.neuralSample.wpli.toFixed(2)}
+                          </span>
+                        </div>
+                        <div className="rounded-lg bg-white border border-[#DCE6DF] px-2.5 py-1.5">
+                          <span className="block text-[10px] text-[#6E6D68] font-sans">Chất lượng</span>
+                          <span className="font-semibold text-[#15803D]">
+                            {Math.round(ticket.neuralSample.signalQualityScore * 100)}%
+                          </span>
+                        </div>
                       </div>
-                      <div className="rounded-lg bg-white border border-[#DCE6DF] px-2.5 py-1.5">
-                        <span className="block text-[10px] text-[#6E6D68] font-sans">
-                          {isProfessional ? 'BSI (L/R)' : 'Cân bằng 2 bên'}
-                        </span>
-                        <span
-                          className={cn(
-                            'font-semibold',
-                            ticket.neuralSample.bsi >= 0.22 ? 'text-red-700' : 'text-[#141413]',
-                          )}
-                        >
-                          {ticket.neuralSample.bsi.toFixed(2)}
-                        </span>
-                      </div>
-                      <div className="rounded-lg bg-white border border-[#DCE6DF] px-2.5 py-1.5">
-                        <span className="block text-[10px] text-[#6E6D68] font-sans">
-                          {isProfessional ? 'TAR (θ/α)' : 'Mệt mỏi'}
-                        </span>
-                        <span className="font-semibold text-[#141413]">
-                          {ticket.neuralSample.tar.toFixed(2)}
-                        </span>
-                      </div>
-                      <div className="rounded-lg bg-white border border-[#DCE6DF] px-2.5 py-1.5">
-                        <span className="block text-[10px] text-[#6E6D68] font-sans">
-                          {isProfessional ? 'wPLI' : 'Liên kết vùng não'}
-                        </span>
-                        <span className="font-semibold text-[#141413]">
-                          {ticket.neuralSample.wpli.toFixed(2)}
-                        </span>
-                      </div>
-                      <div className="rounded-lg bg-white border border-[#DCE6DF] px-2.5 py-1.5">
-                        <span className="block text-[10px] text-[#6E6D68] font-sans">Chất lượng</span>
-                        <span className="font-semibold text-[#15803D]">
-                          {Math.round(ticket.neuralSample.signalQualityScore * 100)}%
-                        </span>
-                      </div>
-                    </div>
 
-                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#6E6D68] font-mono">
-                      <span>
-                        {ticket.neuralSample.channelsCount} kênh · {ticket.neuralSample.samplingRateHz} Hz · {ticket.neuralSample.montage}
-                      </span>
-                      {ticket.neuralSample.tpaLockoutTriggered && (
-                        <span className="font-sans font-semibold text-red-700">
-                          Cảnh báo xuất huyết / Khóa tPA
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#6E6D68] font-mono">
+                        <span>
+                          {ticket.neuralSample.channelsCount} kênh · {ticket.neuralSample.samplingRateHz} Hz · {ticket.neuralSample.montage}
                         </span>
-                      )}
+                        {ticket.neuralSample.tpaLockoutTriggered && (
+                          <span className="font-sans font-semibold text-red-700">
+                            Cảnh báo xuất huyết / Khóa tPA
+                          </span>
+                        )}
+                      </div>
                     </div>
-                  </div>
+                  ) : (
+                    <div className="rounded-xl border border-[#BBF7D0] bg-[#FAFDFB] p-4 space-y-2.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 text-xs font-semibold text-[#15803D]">
+                          <Activity className="size-4 text-[#16A34A]" aria-hidden />
+                          <span>Đã đính kèm dữ liệu sóng não gốc cho bác sĩ đọc</span>
+                        </div>
+                        <Link
+                          to="/eeg-hub?tab=personal"
+                          className="text-[11px] font-semibold text-[#15803D] hover:underline"
+                        >
+                          Xem Lịch sử đo →
+                        </Link>
+                      </div>
+                      <div className="grid grid-cols-2 gap-2 text-xs">
+                        <div className="rounded-lg bg-white border border-[#DCE6DF] px-3 py-2">
+                          <span className="block text-[11px] text-[#6E6D68]">Độ rõ tín hiệu</span>
+                          <span className="font-bold text-[#15803D] tabular-nums">
+                            {Math.round(ticket.neuralSample.signalQualityScore * 100)}%
+                          </span>
+                        </div>
+                        <div className="rounded-lg bg-white border border-[#DCE6DF] px-3 py-2">
+                          <span className="block text-[11px] text-[#6E6D68]">Cân bằng hai bên não</span>
+                          <span
+                            className={cn(
+                              'font-bold tabular-nums',
+                              ticket.neuralSample.bsi >= 0.22 ? 'text-amber-800' : 'text-[#15803D]',
+                            )}
+                          >
+                            {Math.max(0, Math.min(100, Math.round((1 - ticket.neuralSample.bsi) * 100)))}%
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+                  )
                 )}
 
                 {ticket.datasetId && !ticket.neuralSample && (

@@ -25,6 +25,13 @@ neuralDbRouter.get('/samples', async (req, res) => {
   res.json({ samples });
 });
 
+neuralDbRouter.get('/samples/:id', async (req, res) => {
+  const auth = getAuth(req);
+  const sampleId = z.string().uuid().parse(req.params.id);
+  const sample = await neuralDbService.getNeuralSampleById(auth.userId, sampleId);
+  res.json({ sample });
+});
+
 neuralDbRouter.post('/samples', async (req, res) => {
   const auth = getAuth(req);
   const input = createNeuralSampleSchema.parse(req.body);

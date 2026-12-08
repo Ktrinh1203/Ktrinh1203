@@ -324,6 +324,18 @@ describe('Unified qEEG Workstation, Neural DB & 4 Startup Pillars', () => {
     const sampleId = created.body.sample.id;
     expect(created.body.sample.verifiedById).toBeNull();
 
+    // GET /api/neural-db/samples/:id allows uploader and verified doctor, blocks unrelated general user
+    const otherGeneral = await registerUser({ username: 'other_gen_neural' });
+    await otherGeneral.get(`/api/neural-db/samples/${sampleId}`).expect(403);
+
+    const ownerFetch = await general.get(`/api/neural-db/samples/${sampleId}`).expect(200);
+    expect(ownerFetch.body.sample.id).toBe(sampleId);
+    expect(ownerFetch.body.sample.waveformPreview.time).toHaveLength(50);
+
+    const doctorFetch = await doctor.get(`/api/neural-db/samples/${sampleId}`).expect(200);
+    expect(doctorFetch.body.sample.id).toBe(sampleId);
+    expect(doctorFetch.body.sample.waveformPreview.channels.length).toBeGreaterThan(0);
+
     // General user cannot verify sample
     const failVerify = await general.patch(`/api/neural-db/samples/${sampleId}/verify`, {}).expect(403);
     expect(failVerify.body.error.code).toBe('PROFESSIONAL_VERIFICATION_REQUIRED');

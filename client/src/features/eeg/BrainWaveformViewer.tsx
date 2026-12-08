@@ -780,151 +780,173 @@ function BrainWaveformViewerInner({
       )}
 
       {/* Single Compact Waveform Toolbar */}
-      <div className="px-3 py-2 bg-slate-50/80 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-2 min-w-0">
-          {hasRaw ? (
-            <div
-              className="inline-flex rounded-md border border-slate-200 bg-white p-0.5 text-[11px] font-semibold"
-              role="group"
-              aria-label="Chọn chế độ lọc tín hiệu"
-            >
-              <button
-                type="button"
-                aria-pressed={signalMode === 'filtered'}
-                onClick={() => setSignalMode('filtered')}
-                className={cn(
-                  'rounded px-2 py-0.5 transition-colors',
-                  signalMode === 'filtered'
-                    ? 'bg-[#2C6865] text-white font-bold'
-                    : 'text-slate-600 hover:bg-slate-100',
-                )}
+      {isProfessional ? (
+        <div className="px-3 py-2 bg-slate-50/80 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-2 min-w-0">
+            {hasRaw ? (
+              <div
+                className="inline-flex rounded-md border border-slate-200 bg-white p-0.5 text-[11px] font-semibold"
+                role="group"
+                aria-label="Chọn chế độ lọc tín hiệu"
               >
-                Đã lọc
-              </button>
-              <button
-                type="button"
-                aria-pressed={signalMode === 'raw'}
-                onClick={() => setSignalMode('raw')}
-                className={cn(
-                  'rounded px-2 py-0.5 transition-colors',
-                  signalMode === 'raw'
-                    ? 'bg-amber-600 text-white font-bold'
-                    : 'text-slate-600 hover:bg-slate-100',
-                )}
-              >
-                Tín hiệu gốc
-              </button>
-            </div>
-          ) : (
-            <span className="inline-flex items-center rounded border border-slate-200 bg-white px-2 py-0.5 text-[11px] font-semibold text-slate-700">
-              Đã lọc
-            </span>
-          )}
-
-          <span
-            className={cn(
-              'text-[11px] font-mono tabular-nums truncate',
-              signalMode === 'raw' ? 'text-amber-800 font-medium' : 'text-slate-600',
-            )}
-          >
-            {conciseFilterStatus}
-          </span>
-
-          {onOpenRecordingSettings && (
-            <button
-              type="button"
-              onClick={onOpenRecordingSettings}
-              className={cn(
-                'text-[11px] font-medium underline underline-offset-2 transition-colors',
-                isProfessional
-                  ? 'text-[#1E3A5F] hover:text-slate-900'
-                  : 'text-teal-700 hover:text-teal-900',
-              )}
-            >
-              Cài đặt đọc
-            </button>
-          )}
-        </div>
-
-        <div className="flex flex-wrap items-center gap-1.5">
-          {/* Gain selector */}
-          <div
-            className="inline-flex items-center rounded-md border border-slate-200 bg-white p-0.5 text-[11px] font-semibold"
-            role="group"
-            aria-label="Chọn độ nhạy biên độ EEG"
-          >
-            <SlidersHorizontal className="size-3 mx-1.5 text-slate-400" aria-hidden />
-            {([25, 50, 100] as const).map((uv) => (
-              <button
-                key={uv}
-                type="button"
-                aria-pressed={gainUv === uv}
-                onClick={() => setGainUv(uv)}
-                className={cn(
-                  'rounded px-2 py-0.5 font-mono tabular-nums transition-colors',
-                  gainUv === uv
-                    ? isProfessional
-                      ? 'bg-[#162B47] text-white font-bold'
-                      : 'bg-teal-700 text-white font-bold'
-                    : 'text-slate-600 hover:bg-slate-100',
-                )}
-              >
-                {uv === 100 ? '100 µV' : uv}
-              </button>
-            ))}
-          </div>
-
-          {/* Horizontal Time Scale / Zoom selector */}
-          <div
-            className="inline-flex items-center rounded-md border border-slate-200 bg-white p-0.5 text-[11px] font-semibold"
-            role="group"
-            aria-label="Chọn cửa sổ thời gian hiển thị"
-          >
-            <ZoomIn className="size-3 mx-1.5 text-slate-400" aria-hidden />
-            {(['ALL', 5, 2.5] as const).map((opt) => {
-              const disabled = opt !== 'ALL' && totalDurationSec <= opt + 0.05;
-              return (
                 <button
-                  key={String(opt)}
                   type="button"
-                  disabled={disabled}
-                  aria-pressed={timeScale === opt}
-                  onClick={() => {
-                    setTimeScale(opt);
-                    if (opt === 'ALL') setWindowStartOffsetSec(0);
-                  }}
+                  aria-pressed={signalMode === 'filtered'}
+                  onClick={() => setSignalMode('filtered')}
                   className={cn(
-                    'rounded px-2 py-0.5 font-mono tabular-nums transition-colors',
-                    disabled && 'opacity-40 cursor-not-allowed',
-                    timeScale === opt
-                      ? isProfessional
-                        ? 'bg-[#162B47] text-white font-bold'
-                        : 'bg-teal-700 text-white font-bold'
+                    'rounded px-2 py-0.5 transition-colors',
+                    signalMode === 'filtered'
+                      ? 'bg-[#2C6865] text-white font-bold'
                       : 'text-slate-600 hover:bg-slate-100',
                   )}
                 >
-                  {opt === 'ALL' ? 'Toàn đoạn' : `${opt}s`}
+                  Đã lọc
                 </button>
-              );
-            })}
+                <button
+                  type="button"
+                  aria-pressed={signalMode === 'raw'}
+                  onClick={() => setSignalMode('raw')}
+                  className={cn(
+                    'rounded px-2 py-0.5 transition-colors',
+                    signalMode === 'raw'
+                      ? 'bg-amber-600 text-white font-bold'
+                      : 'text-slate-600 hover:bg-slate-100',
+                  )}
+                >
+                  Tín hiệu gốc
+                </button>
+              </div>
+            ) : (
+              <span className="inline-flex items-center rounded border border-slate-200 bg-white px-2 py-0.5 text-[11px] font-semibold text-slate-700">
+                Đã lọc
+              </span>
+            )}
+
+            <span
+              className={cn(
+                'text-[11px] font-mono tabular-nums truncate',
+                signalMode === 'raw' ? 'text-amber-800 font-medium' : 'text-slate-600',
+              )}
+            >
+              {conciseFilterStatus}
+            </span>
+
+            {onOpenRecordingSettings && (
+              <button
+                type="button"
+                onClick={onOpenRecordingSettings}
+                className="text-[11px] font-medium underline underline-offset-2 transition-colors text-[#1E3A5F] hover:text-slate-900"
+              >
+                Cài đặt đọc
+              </button>
+            )}
           </div>
 
-          {/* Play / Pause inspect */}
+          <div className="flex flex-wrap items-center gap-1.5">
+            {/* Gain selector */}
+            <div
+              className="inline-flex items-center rounded-md border border-slate-200 bg-white p-0.5 text-[11px] font-semibold"
+              role="group"
+              aria-label="Chọn độ nhạy biên độ EEG"
+            >
+              <SlidersHorizontal className="size-3 mx-1.5 text-slate-400" aria-hidden />
+              {([25, 50, 100] as const).map((uv) => (
+                <button
+                  key={uv}
+                  type="button"
+                  aria-pressed={gainUv === uv}
+                  onClick={() => setGainUv(uv)}
+                  className={cn(
+                    'rounded px-2 py-0.5 font-mono tabular-nums transition-colors',
+                    gainUv === uv
+                      ? 'bg-[#162B47] text-white font-bold'
+                      : 'text-slate-600 hover:bg-slate-100',
+                  )}
+                >
+                  {uv === 100 ? '100 µV' : uv}
+                </button>
+              ))}
+            </div>
+
+            {/* Horizontal Time Scale / Zoom selector */}
+            <div
+              className="inline-flex items-center rounded-md border border-slate-200 bg-white p-0.5 text-[11px] font-semibold"
+              role="group"
+              aria-label="Chọn cửa sổ thời gian hiển thị"
+            >
+              <ZoomIn className="size-3 mx-1.5 text-slate-400" aria-hidden />
+              {(['ALL', 5, 2.5] as const).map((opt) => {
+                const disabled = opt !== 'ALL' && totalDurationSec <= opt + 0.05;
+                return (
+                  <button
+                    key={String(opt)}
+                    type="button"
+                    disabled={disabled}
+                    aria-pressed={timeScale === opt}
+                    onClick={() => {
+                      setTimeScale(opt);
+                      if (opt === 'ALL') setWindowStartOffsetSec(0);
+                    }}
+                    className={cn(
+                      'rounded px-2 py-0.5 font-mono tabular-nums transition-colors',
+                      disabled && 'opacity-40 cursor-not-allowed',
+                      timeScale === opt
+                        ? 'bg-[#162B47] text-white font-bold'
+                        : 'text-slate-600 hover:bg-slate-100',
+                    )}
+                  >
+                    {opt === 'ALL' ? 'Toàn đoạn' : `${opt}s`}
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Play / Pause inspect */}
+            <button
+              type="button"
+              aria-pressed={isPaused}
+              onClick={togglePlay}
+              className={cn(
+                'inline-flex items-center gap-1 rounded-md border px-2.5 py-1 text-[11px] font-bold transition-colors',
+                isPaused
+                  ? 'border-slate-300 bg-white text-slate-800 hover:bg-slate-100'
+                  : 'border-teal-600 bg-teal-50 text-teal-800 hover:bg-teal-100',
+              )}
+            >
+              {isPaused ? (
+                <>
+                  <Play className="size-3" aria-hidden />
+                  <span>Chạy quét</span>
+                </>
+              ) : (
+                <>
+                  <Pause className="size-3" aria-hidden />
+                  <span>Tạm dừng</span>
+                </>
+              )}
+            </button>
+          </div>
+        </div>
+      ) : (
+        <div className="px-3 py-2 bg-[#F5FAF7] border-b border-[#DCE6DF] flex items-center justify-between gap-2">
+          <span className="text-xs font-medium text-[#575652]">
+            Hình ảnh mô phỏng nhịp sóng theo từng vùng đầu (đã lọc nhiễu)
+          </span>
           <button
             type="button"
             aria-pressed={isPaused}
             onClick={togglePlay}
             className={cn(
-              'inline-flex items-center gap-1 rounded-md border px-2.5 py-1 text-[11px] font-bold transition-colors',
+              'inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition-colors cursor-pointer shrink-0',
               isPaused
-                ? 'border-slate-300 bg-white text-slate-800 hover:bg-slate-100'
-                : 'border-teal-600 bg-teal-50 text-teal-800 hover:bg-teal-100',
+                ? 'border-[#DCE6DF] bg-white text-[#141413] hover:bg-[#ECFDF3]'
+                : 'border-[#16A34A] bg-[#ECFDF3] text-[#15803D]',
             )}
           >
             {isPaused ? (
               <>
                 <Play className="size-3" aria-hidden />
-                <span>Chạy quét</span>
+                <span>Chạy sóng</span>
               </>
             ) : (
               <>
@@ -934,7 +956,7 @@ function BrainWaveformViewerInner({
             )}
           </button>
         </div>
-      </div>
+      )}
 
       {/* Crisp Clinical White EEG Paper Trace */}
       <div className="p-2.5 sm:p-3 bg-white space-y-2">
@@ -1318,75 +1340,103 @@ function BrainWaveformViewerInner({
                   />
 
                   {/* Channel Name + Quality Status Dot */}
-                  <circle cx={12} cy={centerY - 12} r={3.5} fill={qStyle.dotColor} />
-                  <text
-                    x={20}
-                    y={centerY - 8.5}
-                    fill="#0f172a"
-                    fontSize={11.5}
-                    fontWeight={800}
-                    fontFamily="JetBrains Mono, monospace"
-                  >
-                    {ch}
-                  </text>
-                  <text
-                    x={labelWidth - 8}
-                    y={centerY - 8.5}
-                    textAnchor="end"
-                    fill={qStyle.textColor}
-                    fontSize={8.5}
-                    fontWeight={700}
-                    fontFamily="Plus Jakarta Sans, sans-serif"
-                  >
-                    {qStyle.label}
-                  </text>
-
-                  {/* Anatomical 10-20 short label */}
-                  <text
-                    x={10}
-                    y={centerY + 4}
-                    fill="#475569"
-                    fontSize={9}
-                    fontFamily="Plus Jakarta Sans, sans-serif"
-                  >
-                    {meta.anatomy}
-                  </text>
-
-                  {/* RMS / PtP (µV) */}
-                  <text
-                    x={10}
-                    y={centerY + 17}
-                    fill="#64748b"
-                    fontSize={8.5}
-                    fontFamily="JetBrains Mono, monospace"
-                  >
-                    {meta.isRecorded
-                      ? `RMS ${meta.rmsUv.toFixed(1)} · PtP ${meta.ptpUv.toFixed(0)} µV`
-                      : 'Chưa ghi nhận kênh này'}
-                  </text>
-
-                  {/* Amplitude scale ticks (±gainUv µV) on plot left edge */}
-                  {meta.isRecorded && (
-                    <g pointerEvents="none">
+                  {isProfessional ? (
+                    <>
+                      <circle cx={12} cy={centerY - 12} r={3.5} fill={qStyle.dotColor} />
                       <text
-                        x={labelWidth + 4}
-                        y={laneTop + 10}
-                        fill="#94a3b8"
-                        fontSize={7.5}
+                        x={20}
+                        y={centerY - 8.5}
+                        fill="#0f172a"
+                        fontSize={11.5}
+                        fontWeight={800}
                         fontFamily="JetBrains Mono, monospace"
                       >
-                        +{gainUv}µV
+                        {ch}
                       </text>
                       <text
-                        x={labelWidth + 4}
-                        y={laneTop + laneHeight - 4}
-                        fill="#94a3b8"
-                        fontSize={7.5}
+                        x={labelWidth - 8}
+                        y={centerY - 8.5}
+                        textAnchor="end"
+                        fill={qStyle.textColor}
+                        fontSize={8.5}
+                        fontWeight={700}
+                        fontFamily="Plus Jakarta Sans, sans-serif"
+                      >
+                        {qStyle.label}
+                      </text>
+
+                      {/* Anatomical 10-20 short label */}
+                      <text
+                        x={10}
+                        y={centerY + 4}
+                        fill="#475569"
+                        fontSize={9}
+                        fontFamily="Plus Jakarta Sans, sans-serif"
+                      >
+                        {meta.anatomy}
+                      </text>
+
+                      {/* RMS / PtP (µV) */}
+                      <text
+                        x={10}
+                        y={centerY + 17}
+                        fill="#64748b"
+                        fontSize={8.5}
                         fontFamily="JetBrains Mono, monospace"
                       >
-                        -{gainUv}µV
+                        {meta.isRecorded
+                          ? `RMS ${meta.rmsUv.toFixed(1)} · PtP ${meta.ptpUv.toFixed(0)} µV`
+                          : 'Chưa ghi nhận kênh này'}
                       </text>
-                    </g>
+
+                      {/* Amplitude scale ticks (±gainUv µV) on plot left edge */}
+                      {meta.isRecorded && (
+                        <g pointerEvents="none">
+                          <text
+                            x={labelWidth + 4}
+                            y={laneTop + 10}
+                            fill="#94a3b8"
+                            fontSize={7.5}
+                            fontFamily="JetBrains Mono, monospace"
+                          >
+                            +{gainUv}µV
+                          </text>
+                          <text
+                            x={labelWidth + 4}
+                            y={laneTop + laneHeight - 4}
+                            fill="#94a3b8"
+                            fontSize={7.5}
+                            fontFamily="JetBrains Mono, monospace"
+                          >
+                            -{gainUv}µV
+                          </text>
+                        </g>
+                      )}
+                    </>
+                  ) : (
+                    <>
+                      <circle cx={14} cy={centerY - 4} r={3.5} fill={qStyle.dotColor} />
+                      <text
+                        x={24}
+                        y={centerY - 0.5}
+                        fill="#141413"
+                        fontSize={10.5}
+                        fontWeight={700}
+                        fontFamily="Plus Jakarta Sans, sans-serif"
+                      >
+                        {meta.anatomy}
+                      </text>
+                      <text
+                        x={24}
+                        y={centerY + 12}
+                        fill={qStyle.textColor}
+                        fontSize={8.5}
+                        fontWeight={600}
+                        fontFamily="Plus Jakarta Sans, sans-serif"
+                      >
+                        {meta.isRecorded ? (meta.status === 'GOOD' ? 'Tín hiệu rõ' : 'Có nhiễu nhẹ') : 'Không đo'}
+                      </text>
+                    </>
                   )}
 
                   {/* Signal Path or Explicit Not-Recorded Banner */}
@@ -1429,8 +1479,8 @@ function BrainWaveformViewerInner({
               );
             })}
 
-            {/* Safe Calibration Box (50 µV / 1.0 s) — guaranteed >= 14px inside plot right edge */}
-            {(() => {
+            {/* Safe Calibration Box (50 µV / 1.0 s) — Professional mode only */}
+            {isProfessional && (() => {
               const calBoxW = Math.max(calibrationTimeWidth + 28, 160);
               const calBoxX = Math.max(
                 labelWidth + 12,
@@ -1566,8 +1616,8 @@ function BrainWaveformViewerInner({
           </div>
         )}
 
-        {/* Drag-Selected Interval Summary Bar */}
-        {intervalStats && (
+        {/* Drag-Selected Interval Summary Bar (Professional only) */}
+        {isProfessional && intervalStats && (
           <div className="rounded-md border border-sky-200 bg-sky-50/80 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-[11px]">
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-slate-800 font-mono tabular-nums">
               <span className="font-sans font-bold text-sky-900">
@@ -1606,45 +1656,51 @@ function BrainWaveformViewerInner({
         )}
 
         {/* Slim Guidance / Live Cursor Readout Line */}
-        <div className="px-1 pt-0.5 text-[11px] text-slate-500">
-          <div
-            ref={readoutContainerRef}
-            style={{ display: 'none' }}
-            className="flex-wrap items-center justify-between gap-x-3 gap-y-1"
-          >
-            <span
-              ref={readoutTimeRef}
-              className="font-mono tabular-nums font-semibold text-slate-700 shrink-0"
+        {isProfessional ? (
+          <div className="px-1 pt-0.5 text-[11px] text-slate-500">
+            <div
+              ref={readoutContainerRef}
+              style={{ display: 'none' }}
+              className="flex-wrap items-center justify-between gap-x-3 gap-y-1"
             >
-              t = 0.00s
-            </span>
-            <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 font-mono tabular-nums text-[11px]">
-              {channels.map((ch, idx) => {
-                const meta = channelMeta[idx]!;
-                return (
-                  <span key={`readout-${ch}`} className="inline-flex items-center gap-1">
-                    <span className="font-semibold text-slate-700">{ch}:</span>
-                    {!meta.isRecorded ? (
-                      <span className="text-slate-400">Không đo</span>
-                    ) : (
-                      <span
-                        ref={(el) => {
-                          readoutValRefs.current[idx] = el;
-                        }}
-                        className="text-slate-500"
-                      >
-                        -- µV
-                      </span>
-                    )}
-                  </span>
-                );
-              })}
+              <span
+                ref={readoutTimeRef}
+                className="font-mono tabular-nums font-semibold text-slate-700 shrink-0"
+              >
+                t = 0.00s
+              </span>
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 font-mono tabular-nums text-[11px]">
+                {channels.map((ch, idx) => {
+                  const meta = channelMeta[idx]!;
+                  return (
+                    <span key={`readout-${ch}`} className="inline-flex items-center gap-1">
+                      <span className="font-semibold text-slate-700">{ch}:</span>
+                      {!meta.isRecorded ? (
+                        <span className="text-slate-400">Không đo</span>
+                      ) : (
+                        <span
+                          ref={(el) => {
+                            readoutValRefs.current[idx] = el;
+                          }}
+                          className="text-slate-500"
+                        >
+                          -- µV
+                        </span>
+                      )}
+                    </span>
+                  );
+                })}
+              </div>
             </div>
+            <span ref={guidanceHintRef}>
+              Di chuột để soi µV · Kéo chọn đoạn để đánh dấu
+            </span>
           </div>
-          <span ref={guidanceHintRef}>
-            Di chuột để soi µV · Kéo chọn đoạn để đánh dấu
-          </span>
-        </div>
+        ) : (
+          <div className="px-1 pt-0.5 text-[11px] text-[#6E6D68]">
+            Hình ảnh sóng tham khảo — bác sĩ sẽ nhận bản ghi chi tiết đầy đủ khi bạn gửi đi.
+          </div>
+        )}
       </div>
     </div>
   );

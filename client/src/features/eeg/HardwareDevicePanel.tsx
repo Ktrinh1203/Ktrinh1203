@@ -40,6 +40,16 @@ export interface HardwareDevicePanelProps {
 }
 
 const CHANNEL_NAMES = ['F3', 'F4', 'C3', 'C4', 'O1', 'O2', 'T3', 'T4'] as const;
+const PLAIN_ELECTRODE_LABELS: Record<string, string> = {
+  F3: 'Trán trái',
+  F4: 'Trán phải',
+  C3: 'Đỉnh trái',
+  C4: 'Đỉnh phải',
+  O1: 'Chẩm trái',
+  O2: 'Chẩm phải',
+  T3: 'Thái dương trái',
+  T4: 'Thái dương phải',
+};
 const CHANNEL_COUNT = CHANNEL_NAMES.length;
 const RING_CAPACITY = 1000; // 2s window at 500 Hz
 const TRACE_COLORS = [
@@ -1410,34 +1420,40 @@ export function HardwareDevicePanel({ isProfessional = false }: HardwareDevicePa
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap items-center gap-2 min-w-0">
                 <h3 className="text-sm font-bold text-[#141413]">
-                  Dao động ký 6 kênh trực tiếp
+                  {isProfessional ? 'Dao động ký 6 kênh trực tiếp' : 'Sóng não trực tiếp'}
                 </h3>
-                <span className="rounded-md border border-[#DCE6DF] bg-[#F5FAF7] px-2 py-0.5 font-mono text-xs font-semibold text-[#15803D] tabular-nums">
-                  {displaySps} mẫu/giây (Hz)
-                </span>
-                <span className="font-mono text-xs text-[#6E6D68] tabular-nums">
-                  {liveStats.total.toLocaleString('vi-VN')} mẫu
-                </span>
+                {isProfessional && (
+                  <>
+                    <span className="rounded-md border border-[#DCE6DF] bg-[#F5FAF7] px-2 py-0.5 font-mono text-xs font-semibold text-[#15803D] tabular-nums">
+                      {displaySps} mẫu/giây (Hz)
+                    </span>
+                    <span className="font-mono text-xs text-[#6E6D68] tabular-nums">
+                      {liveStats.total.toLocaleString('vi-VN')} mẫu
+                    </span>
+                  </>
+                )}
               </div>
 
               <div className="flex flex-wrap items-center gap-1.5">
-                <div className="inline-flex rounded-lg border border-[#DCE6DF] bg-[#F5FAF7] p-0.5 text-xs">
-                  {(['auto', 50, 100, 200] as const).map((uv) => (
-                    <button
-                      key={uv}
-                      type="button"
-                      onClick={() => setScaleUv(uv)}
-                      className={cn(
-                        'rounded-md px-2 py-0.5 font-mono font-medium transition-colors',
-                        scaleUv === uv
-                          ? 'bg-[#16A34A] text-white'
-                          : 'text-[#575652] hover:text-[#15803D]',
-                      )}
-                    >
-                      {uv === 'auto' ? 'Auto/CH' : `±${uv}µV`}
-                    </button>
-                  ))}
-                </div>
+                {isProfessional && (
+                  <div className="inline-flex rounded-lg border border-[#DCE6DF] bg-[#F5FAF7] p-0.5 text-xs">
+                    {(['auto', 50, 100, 200] as const).map((uv) => (
+                      <button
+                        key={uv}
+                        type="button"
+                        onClick={() => setScaleUv(uv)}
+                        className={cn(
+                          'rounded-md px-2 py-0.5 font-mono font-medium transition-colors',
+                          scaleUv === uv
+                            ? 'bg-[#16A34A] text-white'
+                            : 'text-[#575652] hover:text-[#15803D]',
+                        )}
+                      >
+                        {uv === 'auto' ? 'Auto/CH' : `±${uv}µV`}
+                      </button>
+                    ))}
+                  </div>
+                )}
 
                 <Button
                   type="button"
@@ -1500,8 +1516,8 @@ export function HardwareDevicePanel({ isProfessional = false }: HardwareDevicePa
                           : 'border-[#DCE6DF] bg-white text-[#141413]',
                       )}
                     >
-                      <span className="font-mono font-semibold">
-                        CH{idx + 1}·{ch}
+                      <span className={cn('font-semibold truncate', isProfessional && 'font-mono')}>
+                        {isProfessional ? `CH${idx + 1}·${ch}` : PLAIN_ELECTRODE_LABELS[ch] ?? ch}
                       </span>
                       <span
                         className={cn(
@@ -1519,15 +1535,23 @@ export function HardwareDevicePanel({ isProfessional = false }: HardwareDevicePa
 
             {/* Edge AI Quick Telemetry Strip + Remote Device Controls */}
             <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-3 pt-1">
-              {/* Edge AI metrics */}
-              <div className="flex flex-wrap items-center gap-2 text-xs font-mono tabular-nums text-[#575652]">
-                <span className="rounded-md bg-[#F5FAF7] border border-[#DCE6DF] px-2 py-1">
-                  DAR: {displayDar !== null && displayDar !== undefined ? displayDar.toFixed(2) : '—'}
-                </span>
-                <span className="rounded-md bg-[#F5FAF7] border border-[#DCE6DF] px-2 py-1">
-                  BSI: {displayBsi !== null && displayBsi !== undefined ? displayBsi.toFixed(2) : '—'}
-                </span>
-              </div>
+              {/* Edge AI metrics (Professional) / Friendly live status (General User) */}
+              {isProfessional ? (
+                <div className="flex flex-wrap items-center gap-2 text-xs font-mono tabular-nums text-[#575652]">
+                  <span className="rounded-md bg-[#F5FAF7] border border-[#DCE6DF] px-2 py-1">
+                    DAR: {displayDar !== null && displayDar !== undefined ? displayDar.toFixed(2) : '—'}
+                  </span>
+                  <span className="rounded-md bg-[#F5FAF7] border border-[#DCE6DF] px-2 py-1">
+                    BSI: {displayBsi !== null && displayBsi !== undefined ? displayBsi.toFixed(2) : '—'}
+                  </span>
+                </div>
+              ) : (
+                <div className="text-xs font-medium text-[#15803D]">
+                  {displayBsi !== null && displayBsi !== undefined && displayBsi >= 0.25
+                    ? 'Hai bên não đang hơi chênh lệch — bạn có thể lưu bản đo để gửi bác sĩ xem.'
+                    : 'Tín hiệu đang ghi nhận ổn định — bấm Lưu bản đo khi hoàn tất.'}
+                </div>
+              )}
 
               {/* Remote controls */}
               <div className="flex flex-wrap items-center gap-2">
@@ -1585,7 +1609,7 @@ export function HardwareDevicePanel({ isProfessional = false }: HardwareDevicePa
                   onClick={handleCaptureSession}
                   icon={<Save className="size-3.5" aria-hidden />}
                 >
-                  Lưu phiên &amp; Đọc qEEG
+                  {isProfessional ? 'Lưu phiên & Đọc qEEG' : 'Lưu bản đo'}
                 </Button>
               </div>
             </div>
@@ -1678,27 +1702,41 @@ export function HardwareDevicePanel({ isProfessional = false }: HardwareDevicePa
                 <h3 className="text-sm font-bold text-[#141413]">
                   Phiên ghi đã lưu ({sessions.length})
                 </h3>
-                <span className="text-xs text-[#6E6D68]">Tự động phân tích qEEG</span>
+                <span className="text-xs text-[#6E6D68]">
+                  {isProfessional ? 'Tự động phân tích qEEG' : 'Sẵn sàng gửi bác sĩ'}
+                </span>
               </div>
 
               {sessions.length === 0 ? (
                 <div className="p-5 text-center text-xs text-[#6E6D68]">
-                  Chưa có phiên ghi phần cứng. Bấm &quot;Lưu phiên &amp; Đọc qEEG&quot; sau khi thu tín hiệu.
+                  {isProfessional
+                    ? 'Chưa có phiên ghi phần cứng. Bấm "Lưu phiên & Đọc qEEG" sau khi thu tín hiệu.'
+                    : 'Chưa có bản đo nào được lưu từ thiết bị. Bấm "Lưu bản đo" sau khi đo.'}
                 </div>
               ) : (
                 <div className="overflow-x-auto">
                   <table className="w-full text-left border-collapse text-xs">
                     <thead>
                       <tr className="border-b border-[#DCE6DF] bg-[#F5FAF7] text-[11px] font-semibold uppercase tracking-wider text-[#6E6D68]">
-                        <th className="py-2.5 px-3">Phiên ghi</th>
-                        <th className="py-2.5 px-3">Đạo trình</th>
-                        <th className="py-2.5 px-3 text-right">Mẫu / Thời lượng</th>
-                        <th className="py-2.5 px-3">Kết quả qEEG</th>
+                        <th className="py-2.5 px-3">{isProfessional ? 'Phiên ghi' : 'Bản đo'}</th>
+                        {isProfessional && <th className="py-2.5 px-3">Đạo trình</th>}
+                        <th className="py-2.5 px-3 text-right">
+                          {isProfessional ? 'Mẫu / Thời lượng' : 'Thời lượng'}
+                        </th>
+                        <th className="py-2.5 px-3">{isProfessional ? 'Kết quả qEEG' : 'Tình trạng'}</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-[#DCE6DF]">
                       {sessions.slice(0, 12).map((session) => {
                         const summary = summarizeSessionQeeg(session);
+                        const friendlyStatus =
+                          summary.tone === 'red'
+                            ? 'Nên gửi bác sĩ xem'
+                            : summary.tone === 'amber'
+                              ? 'Có biến động nhẹ'
+                              : summary.tone === 'emerald'
+                                ? 'Ổn định'
+                                : 'Đã lưu';
                         return (
                           <tr key={session.id} className="hover:bg-[#F5FAF7]/80">
                             <td className="py-2.5 px-3 align-top">
@@ -1707,12 +1745,16 @@ export function HardwareDevicePanel({ isProfessional = false }: HardwareDevicePa
                                 {formatDateTime(session.startedAt)}
                               </div>
                             </td>
-                            <td className="py-2.5 px-3 align-top font-mono text-[#575652] whitespace-nowrap">
-                              {session.montage} · {session.sampleRateSps} Hz
-                            </td>
+                            {isProfessional && (
+                              <td className="py-2.5 px-3 align-top font-mono text-[#575652] whitespace-nowrap">
+                                {session.montage} · {session.sampleRateSps} Hz
+                              </td>
+                            )}
                             <td className="py-2.5 px-3 align-top text-right font-mono text-[#262624] tabular-nums whitespace-nowrap">
-                              <div>{session.sampleCount.toLocaleString('vi-VN')} mẫu</div>
-                              <div className="text-[11px] text-[#6E6D68]">
+                              {isProfessional && (
+                                <div>{session.sampleCount.toLocaleString('vi-VN')} mẫu</div>
+                              )}
+                              <div className={cn(isProfessional ? 'text-[11px] text-[#6E6D68]' : 'text-xs font-medium')}>
                                 {session.durationSec.toFixed(1)}s
                               </div>
                             </td>
@@ -1729,11 +1771,13 @@ export function HardwareDevicePanel({ isProfessional = false }: HardwareDevicePa
                                         : 'bg-[#F5FAF7] text-[#6E6D68] border-[#DCE6DF]',
                                 )}
                               >
-                                {summary.label}
+                                {isProfessional ? summary.label : friendlyStatus}
                               </span>
-                              <div className="text-[11px] font-mono text-[#6E6D68] mt-0.5 tabular-nums">
-                                {summary.metrics}
-                              </div>
+                              {isProfessional && (
+                                <div className="text-[11px] font-mono text-[#6E6D68] mt-0.5 tabular-nums">
+                                  {summary.metrics}
+                                </div>
+                              )}
                             </td>
                           </tr>
                         );
@@ -1747,8 +1791,8 @@ export function HardwareDevicePanel({ isProfessional = false }: HardwareDevicePa
         </>
       )}
 
-      {/* HARDWARE CONNECTION & NODE-RED CENTER (COLLAPSIBLE — ESP32 / ADS1299 DETAILS INSIDE ONLY) */}
-      {(isWorkspaceOpen || showRealSetup) && (
+      {/* HARDWARE CONNECTION & NODE-RED CENTER (Professional / Technical only) */}
+      {isProfessional && (isWorkspaceOpen || showRealSetup) && (
         <Card className="p-0 overflow-hidden border-[#DCE6DF] bg-white">
           <button
             type="button"
