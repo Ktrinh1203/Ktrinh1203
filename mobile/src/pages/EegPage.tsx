@@ -8,7 +8,7 @@ import {
   type ChangeEvent,
   type FormEvent,
 } from 'react';
-import { Link } from 'react-router';
+import { Link, useNavigate } from 'react-router';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   AlertTriangle,
@@ -54,6 +54,10 @@ import { useAuth } from '../context/AuthContext';
 import { useMode } from '../context/ModeContext';
 import { CompactWaveform } from '../components/CompactWaveform';
 import { BleFieldSyncCard } from '../components/BleFieldSyncCard';
+import {
+  PATIENT_MOBILE_SAMPLE_LABELS,
+  PatientEegMobileView,
+} from '../components/PatientEegMobileView';
 import { BottomSheet, EmptyView, PillTabs, Spinner, cn } from '../components/ui';
 import { useBleFieldSync } from '../hooks/useBleFieldSync';
 
@@ -2369,6 +2373,7 @@ export function EegPage() {
   const { user } = useAuth();
   const { isProfessional } = useMode();
   const queryClient = useQueryClient();
+  const navigate = useNavigate();
 
   const [subTab, setSubTab] = useState<EegSubTab>('analyze');
   const [clinicalTab, setClinicalTab] = useState<ClinicalSectionTab>('waveform');
@@ -2433,6 +2438,10 @@ export function EegPage() {
   const [saveFeedback, setSaveFeedback] = useState<{ kind: 'ok' | 'err'; text: string } | null>(
     null,
   );
+  const [patientSavingBusy, setPatientSavingBusy] = useState(false);
+  const [sendingToDoctorBusy, setSendingToDoctorBusy] = useState(false);
+  const [sharingDoctorBusy, setSharingDoctorBusy] = useState(false);
+  const [sharedDoctorUsernames, setSharedDoctorUsernames] = useState<string[]>([]);
 
   // Device & saved tab states
   const [selectedDeviceId, setSelectedDeviceId] = useState<string | null>(null);
@@ -2495,6 +2504,7 @@ export function EegPage() {
       setErr(null);
       setSelectedInterval(null);
       setSavedDatasetId(null);
+      setSharedDoctorUsernames([]);
       setSaveFeedback(null);
       setReviewFeedback(null);
       loadPersistedReview(res.caseId);
@@ -2943,16 +2953,108 @@ export function EegPage() {
     });
   };
 
+  const ensureSavedForPatient = async (patientNote: string): Promise<string> => {
+    if (!analysis) {
+      throw new Error('Chưa có kết quả đo sóng não để lưu.');
+    }
+    if (savedDatasetId) {
+      return savedDatasetId;
+    }
+    const friendlyTitle =
+      analysisSource === 'csv' && csvFileName
+        ? `Bản đo sóng não · ${csvFileName}`
+        : `Bản đo sóng não · ${PATIENT_MOBILE_SAMPLE_LABELS[analysis.caseId]?.label ?? 'Bản ghi cá nhân'}`;
+
+    const res = await qeegApi.saveToPlatform({
+      title: friendlyTitle.slice(0, 190),
+      clinicalCategory: analysis.clinicalCategory,
+      groundTruthLabel: analysis.classificationLabel,
+      split: 'TRAIN',
+      subjectCode: saveSubjectCode.trim() || `NL-${Date.now().toString().slice(-4)}`,
+      clinicalNote:
+        patientNote.trim() ||
+        'Bản đo sóng não cá nhân — người dùng lưu để theo dõi hoặc gửi bác sĩ xem.',
+      deidentifiedConfirmed: true,
+      analysis,
+    });
+    setSavedDatasetId(res.dataset.id);
+    void queryClient.invalidateQueries({ queryKey: ['eeg-datasets'] });
+    return res.dataset.id;
+  };
+
+  const handlePatientSaveSimple = async (patientNote: string) => {
+    if (!analysis) return;
+    setPatientSavingBusy(true);
+    setSaveFeedback(null);
+    try {
+      await ensureSavedForPatient(patientNote);
+      setSaveFeedback({
+        kind: 'ok',
+        text: 'Đã lưu bản đo vào Lịch sử của bạn (kèm đầy đủ dữ liệu gốc cho bác sĩ).',
+      });
+    } catch (e) {
+      setSaveFeedback({ kind: 'err', text: errorMessage(e) });
+    } finally {
+      setPatientSavingBusy(false);
+    }
+  };
+
+  const handlePatientSendToDoctor = async (patientNote: string) => {
+    if (!analysis) return;
+    setSendingToDoctorBusy(true);
+    setSaveFeedback(null);
+    try {
+      const datasetId = await ensureSavedForPatient(patientNote);
+      navigate(
+        `/consult?ask=1&datasetId=${encodeURIComponent(datasetId)}&category=${encodeURIComponent(analysis.clinicalCategory)}`,
+      );
+    } catch (e) {
+      setSaveFeedback({ kind: 'err', text: errorMessage(e) });
+    } finally {
+      setSendingToDoctorBusy(false);
+    }
+  };
+
+  const handlePatientShareWithDoctor = async (doctorUsername: string, patientNote: string) => {
+    if (!analysis) return;
+    const clean = doctorUsername.trim().replace(/^@/, '');
+    if (!clean) return;
+    setSharingDoctorBusy(true);
+    setSaveFeedback(null);
+    try {
+      const datasetId = await ensureSavedForPatient(patientNote);
+      await eegDatasetsApi.grantConsent(datasetId, clean);
+      setSharedDoctorUsernames((prev) => (prev.includes(clean) ? prev : [...prev, clean]));
+      void queryClient.invalidateQueries({ queryKey: ['eeg-datasets'] });
+      setSaveFeedback({
+        kind: 'ok',
+        text: `Đã cấp quyền cho bác sĩ @${clean} xem bản ghi sóng gốc của bạn.`,
+      });
+    } catch (e) {
+      setSaveFeedback({ kind: 'err', text: errorMessage(e) });
+    } finally {
+      setSharingDoctorBusy(false);
+    }
+  };
+
   return (
     <div className="px-3.5 pt-3.5 pb-6 space-y-3">
-      {/* Main Sub-Tab Bar: Phân tích | Thiết bị | Đã lưu */}
+      {/* Main Sub-Tab Bar */}
       <div className="flex items-center justify-between gap-2">
         <PillTabs<EegSubTab>
-          items={[
-            { id: 'analyze', label: 'Phân tích' },
-            { id: 'device', label: 'Thiết bị' },
-            { id: 'saved', label: 'Đã lưu' },
-          ]}
+          items={
+            isProfessional
+              ? [
+                  { id: 'analyze', label: 'Phân tích' },
+                  { id: 'device', label: 'Thiết bị' },
+                  { id: 'saved', label: 'Đã lưu' },
+                ]
+              : [
+                  { id: 'analyze', label: 'Kiểm tra' },
+                  { id: 'device', label: 'Thiết bị' },
+                  { id: 'saved', label: 'Lịch sử' },
+                ]
+          }
           value={subTab}
           onChange={setSubTab}
           dark={isProfessional}
@@ -2960,7 +3062,7 @@ export function EegPage() {
       </div>
 
       {/* =================================================================== */}
-      {/* SUB-TAB 1: 5-Tab Mobile Clinical qEEG Workstation                   */}
+      {/* SUB-TAB 1: Abstracted Patient View (General) / 5-Tab Clinical (Pro) */}
       {/* =================================================================== */}
       {subTab === 'analyze' && (
         <div className="space-y-2.5">
@@ -2971,6 +3073,44 @@ export function EegPage() {
             className="hidden"
             onChange={handleCsvPick}
           />
+
+          {!isProfessional ? (
+            <PatientEegMobileView
+              analysis={analysis}
+              analyzing={analyzing}
+              err={err}
+              analysisSource={analysisSource}
+              csvFileName={csvFileName}
+              caseId={caseId}
+              isDemonstrationData={derived ? derived.isDemonstrationData !== false : true}
+              aiSuppressedByQuality={Boolean(derived?.aiSuppressedByQuality)}
+              qualityScore={
+                analysis?.signalQuality?.overallScore ??
+                analysis?.biomarkers.signalQualityScore ??
+                0.92
+              }
+              savedDatasetId={savedDatasetId}
+              savingBusy={patientSavingBusy}
+              sendingToDoctorBusy={sendingToDoctorBusy}
+              sharingDoctorBusy={sharingDoctorBusy}
+              sharedDoctorUsernames={sharedDoctorUsernames}
+              feedback={saveFeedback}
+              onTriggerCsvPick={() => csvInputRef.current?.click()}
+              onSelectCase={handleSelectCase}
+              onSaveSimple={(note) => {
+                void handlePatientSaveSimple(note);
+              }}
+              onSendToDoctor={(note) => {
+                void handlePatientSendToDoctor(note);
+              }}
+              onShareWithDoctor={(doc, note) => {
+                void handlePatientShareWithDoctor(doc, note);
+              }}
+              onExportDoctorReport={handleExportReport}
+              onOpenSavedTab={() => setSubTab('saved')}
+            />
+          ) : (
+            <>
 
           {/* Compact 1-Row Mobile Toolbar: Tải CSV | Kho mẫu ▾ | Bộ lọc ▾ */}
           <div className="grid grid-cols-3 gap-1.5">
@@ -4327,6 +4467,8 @@ export function EegPage() {
               </label>
             </form>
           </BottomSheet>
+            </>
+          )}
         </div>
       )}
 
@@ -4609,9 +4751,10 @@ export function EegPage() {
                           )}
                         />
                       </div>
-                      <p className="mt-1 font-mono text-[11px] text-[#5B6860] tabular-nums">
-                        {isProfessional ? `${rec.patientCode} · ` : ''}
-                        {rec.channelsCount} kênh · {rec.samplingRate}
+                      <p className="mt-1 text-[11px] text-[#5B6860] tabular-nums">
+                        {isProfessional
+                          ? `${rec.patientCode} · ${rec.channelsCount} kênh · ${rec.samplingRate}`
+                          : `${rec.date} · ${rec.duration} · ${rec.status === 'ANALYZED' ? 'Bác sĩ đã xem' : 'Chờ bác sĩ xem'}`}
                       </p>
                     </button>
                   );
@@ -4620,6 +4763,15 @@ export function EegPage() {
 
               {activeDataset && datasetPreview && (
                 <div className="space-y-2.5 pt-1">
+                  {!isProfessional && (
+                    <Link
+                      to={`/consult?ask=1&datasetId=${encodeURIComponent(activeDataset.id)}`}
+                      className="flex w-full items-center justify-center gap-2 h-11 rounded-full bg-[#16A34A] text-xs font-semibold text-white"
+                    >
+                      <Stethoscope className="size-4" aria-hidden />
+                      <span>Gửi hỏi Bác sĩ về bản ghi này</span>
+                    </Link>
+                  )}
                   <CompactWaveform
                     waveforms={datasetPreview}
                     dark={isProfessional}

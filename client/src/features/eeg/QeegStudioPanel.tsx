@@ -8,7 +8,7 @@ import {
   type ChangeEvent,
   type FormEvent,
 } from 'react';
-import { Link, useLocation, useSearchParams } from 'react-router';
+import { Link, useLocation, useNavigate, useSearchParams } from 'react-router';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Activity,
@@ -37,6 +37,7 @@ import {
   X,
 } from 'lucide-react';
 import {
+  eegDatasetsApi,
   qeegApi,
   type QeegAnalysisResponse,
   type QeegBsiPair,
@@ -73,10 +74,15 @@ import {
   NEURAL_LABEL_ORDER,
   sanitizeClinicalDisplayText,
 } from './eegLabels';
+import {
+  PATIENT_SAMPLE_LABELS,
+  PatientEegSummaryView,
+} from './PatientEegSummaryView';
 
 export interface QeegStudioPanelProps {
   isProfessional?: boolean;
   onSavedToPlatform?: (dataset: EegDatasetRecord, sample: NeuralTrainingSampleItem) => void;
+  onDatasetUpdated?: (dataset: EegDatasetRecord) => void;
   onSwitchTab?: (tab: 'personal' | 'databank' | 'neural-db') => void;
 }
 
@@ -1764,11 +1770,13 @@ const PhysicianReviewPanel = memo(function PhysicianReviewPanel({
 export function QeegStudioPanel({
   isProfessional = false,
   onSavedToPlatform,
+  onDatasetUpdated,
   onSwitchTab,
 }: QeegStudioPanelProps) {
   const { user } = useAuth();
   const queryClient = useQueryClient();
   const location = useLocation();
+  const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const isOnEegHub = location.pathname.startsWith('/eeg-hub') || location.pathname === '/eeg';
   const fullscreenParam = searchParams.get('fullscreen');
@@ -1858,6 +1866,12 @@ export function QeegStudioPanel({
     text: string;
   } | null>(null);
 
+  // General-user (patient) direct handoff states
+  const [patientSavingBusy, setPatientSavingBusy] = useState(false);
+  const [sendingToDoctorBusy, setSendingToDoctorBusy] = useState(false);
+  const [sharingDoctorBusy, setSharingDoctorBusy] = useState(false);
+  const [sharedDoctorUsernames, setSharedDoctorUsernames] = useState<string[]>([]);
+
   // Tabbed clinical reading workspace state (default: waveform Hero view)
   const [activeSection, setActiveSection] = useState<ClinicalSectionTab>('waveform');
   const [viewAllSections, setViewAllSections] = useState<boolean>(false);
@@ -1946,6 +1960,7 @@ export function QeegStudioPanel({
       setAnalysisError(null);
       setSavedSampleId(null);
       setSavedDatasetId(null);
+      setSharedDoctorUsernames([]);
       setSaveFeedback(null);
       setReviewFeedback(null);
       setSelectedInterval(null);
@@ -2000,6 +2015,7 @@ export function QeegStudioPanel({
       setAnalysisError(null);
       setSavedSampleId(null);
       setSavedDatasetId(null);
+      setSharedDoctorUsernames([]);
       setSaveFeedback(null);
       setReviewFeedback(null);
       setSelectedInterval(null);
@@ -2070,15 +2086,15 @@ export function QeegStudioPanel({
     if (isProfessional) setShowReviewPanel(true);
   }, [isProfessional]);
 
-  // Lock background scroll while in Fullscreen Reading Mode
+  // Lock background scroll while in Fullscreen Reading Mode (professional only)
   useEffect(() => {
-    if (!isFullscreenMode) return;
+    if (!isFullscreenMode || !isProfessional) return;
     const prevOverflow = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
     return () => {
       document.body.style.overflow = prevOverflow;
     };
-  }, [isFullscreenMode]);
+  }, [isFullscreenMode, isProfessional]);
 
   // Close modal & dropdowns on Escape / outside click; exit fullscreen on Escape when no child modal is open
   useEffect(() => {
@@ -2640,6 +2656,174 @@ export function QeegStudioPanel({
     }),
     [handleOpenRecordingSettings],
   );
+
+  const ensureSavedForPatient = useCallback(
+    async (patientNote: string): Promise<{ datasetId: string; sampleId: string }> => {
+      if (!analysis) {
+        throw new Error('Chưa có kết quả đo sóng não để lưu.');
+      }
+      if (savedDatasetId && savedSampleId) {
+        return { datasetId: savedDatasetId, sampleId: savedSampleId };
+      }
+      const friendlyTitle =
+        sourceMode === 'csv' && csvFilename
+          ? `Bản đo sóng não · ${csvFilename}`
+          : `Bản đo sóng não · ${PATIENT_SAMPLE_LABELS[analysis.caseId]?.label ?? 'Bản ghi cá nhân'}`;
+
+      const res = await qeegApi.saveToPlatform({
+        title: friendlyTitle.slice(0, 190),
+        clinicalCategory: analysis.clinicalCategory,
+        groundTruthLabel: analysis.classificationLabel,
+        split: 'TRAIN',
+        subjectCode: saveSubjectCode.trim() || `NL-${Date.now().toString().slice(-4)}`,
+        clinicalNote:
+          patientNote.trim() ||
+          'Bản đo sóng não cá nhân — người dùng lưu để theo dõi hoặc gửi bác sĩ xem.',
+        deidentifiedConfirmed: true,
+        analysis,
+      });
+
+      setSavedSampleId(res.sample.id);
+      setSavedDatasetId(res.dataset.id);
+      void queryClient.invalidateQueries({ queryKey: ['neural-db-stats'] });
+      void queryClient.invalidateQueries({ queryKey: ['neural-db-samples'] });
+      void queryClient.invalidateQueries({ queryKey: ['eeg-datasets'] });
+      onSavedToPlatform?.(res.dataset, res.sample);
+      return { datasetId: res.dataset.id, sampleId: res.sample.id };
+    },
+    [
+      analysis,
+      savedDatasetId,
+      savedSampleId,
+      sourceMode,
+      csvFilename,
+      saveSubjectCode,
+      queryClient,
+      onSavedToPlatform,
+    ],
+  );
+
+  const handlePatientSaveSimple = useCallback(
+    async (patientNote: string) => {
+      if (!analysis) return;
+      setPatientSavingBusy(true);
+      setSaveFeedback(null);
+      try {
+        await ensureSavedForPatient(patientNote);
+        setSaveFeedback({
+          tone: 'success',
+          text: 'Đã lưu bản đo sóng não vào Lịch sử của bạn (kèm đầy đủ dữ liệu gốc để bác sĩ đọc khi cần).',
+        });
+      } catch (err) {
+        setSaveFeedback({ tone: 'error', text: errorMessage(err) });
+      } finally {
+        setPatientSavingBusy(false);
+      }
+    },
+    [analysis, ensureSavedForPatient],
+  );
+
+  const handlePatientSendToDoctor = useCallback(
+    async (patientNote: string) => {
+      if (!analysis) return;
+      setSendingToDoctorBusy(true);
+      setSaveFeedback(null);
+      try {
+        const { datasetId, sampleId } = await ensureSavedForPatient(patientNote);
+        navigate(
+          `/consultations?sampleId=${encodeURIComponent(sampleId)}&datasetId=${encodeURIComponent(datasetId)}&category=${encodeURIComponent(analysis.clinicalCategory)}&ask=1`,
+        );
+      } catch (err) {
+        setSaveFeedback({ tone: 'error', text: errorMessage(err) });
+      } finally {
+        setSendingToDoctorBusy(false);
+      }
+    },
+    [analysis, ensureSavedForPatient, navigate],
+  );
+
+  const handlePatientShareWithDoctor = useCallback(
+    async (doctorUsername: string, patientNote: string) => {
+      if (!analysis) return;
+      const clean = doctorUsername.trim().replace(/^@/, '');
+      if (!clean) return;
+      setSharingDoctorBusy(true);
+      setSaveFeedback(null);
+      try {
+        const { datasetId } = await ensureSavedForPatient(patientNote);
+        const granted = await eegDatasetsApi.grantConsent(datasetId, clean);
+        setSharedDoctorUsernames((prev) => (prev.includes(clean) ? prev : [...prev, clean]));
+        onDatasetUpdated?.(granted.dataset);
+        setSaveFeedback({
+          tone: 'success',
+          text: `Đã cấp quyền cho bác sĩ @${clean} mở xem bản ghi sóng gốc của bạn.`,
+        });
+      } catch (err) {
+        setSaveFeedback({ tone: 'error', text: errorMessage(err) });
+      } finally {
+        setSharingDoctorBusy(false);
+      }
+    },
+    [analysis, ensureSavedForPatient, onDatasetUpdated],
+  );
+
+  if (!isProfessional) {
+    const patientQualityScore =
+      analysis?.signalQuality?.overallScore ?? analysis?.biomarkers.signalQualityScore ?? 0.92;
+    return (
+      <div className="space-y-4">
+        <label htmlFor="qeeg-csv-upload" className="sr-only">
+          Tải tệp đo sóng não CSV
+        </label>
+        <input
+          id="qeeg-csv-upload"
+          type="file"
+          accept=".csv,.txt"
+          onChange={handleCsvSelect}
+          className="hidden"
+        />
+
+        {isBusy && !analysis ? (
+          <Spinner label="Đang đọc bản đo sóng não của bạn..." />
+        ) : (
+          <PatientEegSummaryView
+            analysis={analysis}
+            isBusy={isBusy}
+            isUploadingCsv={analyzeCsvMutation.isPending}
+            analysisError={analysisError}
+            sourceMode={sourceMode}
+            csvFilename={csvFilename || null}
+            selectedCaseId={selectedCaseId}
+            cases={cases}
+            isDemonstrationData={derivedContext?.isDemonstrationData !== false}
+            aiSuppressedByQuality={Boolean(derivedContext?.aiSuppressedByQuality)}
+            qualityScore={patientQualityScore}
+            channelQuality={channelQuality}
+            savedDatasetId={savedDatasetId}
+            savedSampleId={savedSampleId}
+            savingBusy={patientSavingBusy}
+            sendingToDoctorBusy={sendingToDoctorBusy}
+            sharingDoctorBusy={sharingDoctorBusy}
+            sharedDoctorUsernames={sharedDoctorUsernames}
+            feedback={saveFeedback}
+            onTriggerCsvUpload={() => document.getElementById('qeeg-csv-upload')?.click()}
+            onSelectCase={handleSelectCase}
+            onSaveSimple={(note) => {
+              void handlePatientSaveSimple(note);
+            }}
+            onSendToDoctor={(note) => {
+              void handlePatientSendToDoctor(note);
+            }}
+            onShareWithDoctor={(doctorUsername, note) => {
+              void handlePatientShareWithDoctor(doctorUsername, note);
+            }}
+            onExportDoctorReport={() => handleExportClinicalReport()}
+            onViewSavedHistory={onSwitchTab ? () => onSwitchTab('personal') : undefined}
+          />
+        )}
+      </div>
+    );
+  }
 
   return (
     <div

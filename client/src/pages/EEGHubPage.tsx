@@ -1,9 +1,12 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
-import { useSearchParams } from 'react-router';
+import { Link, useSearchParams } from 'react-router';
 import {
+  Activity,
+  ChevronDown,
   Download,
   Plus,
   ShieldCheck,
+  Stethoscope,
   UserX,
   X,
 } from 'lucide-react';
@@ -241,9 +244,6 @@ export function EEGHubPage() {
   const recParam = searchParams.get('rec');
 
   const [activeTab, setActiveTab] = useState<HubTab>(() => resolveInitialTab(searchParams));
-  const [showResearchTabs, setShowResearchTabs] = useState(
-    () => activeTab === 'databank' || activeTab === 'neural-db',
-  );
   const [datasetScope, setDatasetScope] = useState<'my' | 'workspace'>(() =>
     isProfessional && viewParam === 'workspace' ? 'workspace' : 'my',
   );
@@ -285,9 +285,6 @@ export function EEGHubPage() {
       tabParam === 'neural-db'
     ) {
       setActiveTab(tabParam);
-      if (tabParam === 'databank' || tabParam === 'neural-db') {
-        setShowResearchTabs(true);
-      }
     } else if (recParam || viewParam === 'personal') {
       setActiveTab('personal');
       setDatasetScope('my');
@@ -448,15 +445,20 @@ export function EEGHubPage() {
     }
   };
 
-  const allTabs: { id: HubTab; label: string }[] = [
-    { id: 'qeeg', label: 'Đo & Đọc kết quả' },
-    { id: 'personal', label: 'Hồ sơ đã lưu' },
-    { id: 'device', label: 'Thiết bị' },
-    { id: 'databank', label: 'Kho Dữ liệu' },
-    { id: 'neural-db', label: 'Mẫu chuẩn AI' },
-  ];
-  const visibleTabs =
-    isProfessional || showResearchTabs ? allTabs : allTabs.slice(0, 3);
+  const allTabs: { id: HubTab; label: string }[] = isProfessional
+    ? [
+        { id: 'qeeg', label: 'Đo & Đọc kết quả' },
+        { id: 'personal', label: 'Hồ sơ đã lưu' },
+        { id: 'device', label: 'Thiết bị' },
+        { id: 'databank', label: 'Kho Dữ liệu' },
+        { id: 'neural-db', label: 'Mẫu chuẩn AI' },
+      ]
+    : [
+        { id: 'qeeg', label: 'Kiểm tra sóng não' },
+        { id: 'personal', label: 'Lịch sử đã lưu' },
+        { id: 'device', label: 'Thiết bị đo' },
+      ];
+  const visibleTabs = allTabs;
 
   return (
     <div className={isProfessional ? 'space-y-4' : 'mx-auto max-w-6xl space-y-4'}>
@@ -551,32 +553,19 @@ export function EEGHubPage() {
               </button>
             );
           })}
-
-          {!isProfessional && (
-            <button
-              type="button"
-              onClick={() => {
-                const next = !showResearchTabs;
-                setShowResearchTabs(next);
-                if (!next && (activeTab === 'databank' || activeTab === 'neural-db')) {
-                  switchTab('qeeg');
-                }
-              }}
-              className="ml-auto pb-2.5 text-xs font-medium text-[#6E6D68] hover:text-[#15803D] whitespace-nowrap shrink-0 transition-colors"
-            >
-              {showResearchTabs ? 'Ẩn chế độ nghiên cứu' : 'Kho dữ liệu & AI'}
-            </button>
-          )}
         </nav>
       </header>
 
-      {/* TAB 1: qEEG Studio */}
+      {/* TAB 1: qEEG Studio (Physician) / Abstracted Patient View (General User) */}
       {activeTab === 'qeeg' && (
         <QeegStudioPanel
           isProfessional={isProfessional}
           onSavedToPlatform={(dataset) => {
             setRecordings((prev) => [dataset, ...prev]);
             setSelectedRecId(dataset.id);
+          }}
+          onDatasetUpdated={(updated) => {
+            setRecordings((prev) => prev.map((r) => (r.id === updated.id ? updated : r)));
           }}
           onSwitchTab={(tab) => switchTab(tab)}
         />
@@ -617,41 +606,49 @@ export function EEGHubPage() {
                 <form onSubmit={handleCreateDataset} className="p-5 grid gap-3 sm:grid-cols-2 text-xs">
                   <div className="sm:col-span-2 space-y-1">
                     <label htmlFor="personal-eeg-title" className="font-semibold text-[#262624] block">
-                      Tiêu đề *
+                      {isProfessional ? 'Tiêu đề *' : 'Tên bản ghi *'}
                     </label>
                     <Input
                       id="personal-eeg-title"
                       value={newTitle}
                       onChange={(e) => setNewTitle(e.target.value)}
-                      placeholder="Nhập tên bản ghi..."
+                      placeholder={
+                        isProfessional
+                          ? 'Nhập tên bản ghi...'
+                          : 'VD: Đo sóng não trước khi đi ngủ...'
+                      }
                       className="bg-white"
                     />
                   </div>
-                  <div className="space-y-1">
-                    <label htmlFor="personal-eeg-rate" className="font-semibold text-[#262624] block">
-                      Tần số
-                    </label>
-                    <Input
-                      id="personal-eeg-rate"
-                      value={newSamplingRate}
-                      onChange={(e) => setNewSamplingRate(e.target.value)}
-                      placeholder="250 Hz"
-                      className="bg-white"
-                    />
-                  </div>
-                  <div className="space-y-1">
-                    <label htmlFor="personal-eeg-ch" className="font-semibold text-[#262624] block">
-                      Số kênh
-                    </label>
-                    <Input
-                      id="personal-eeg-ch"
-                      type="number"
-                      value={newChannelsCount}
-                      onChange={(e) => setNewChannelsCount(e.target.value)}
-                      placeholder="8"
-                      className="bg-white"
-                    />
-                  </div>
+                  {isProfessional && (
+                    <>
+                      <div className="space-y-1">
+                        <label htmlFor="personal-eeg-rate" className="font-semibold text-[#262624] block">
+                          Tần số
+                        </label>
+                        <Input
+                          id="personal-eeg-rate"
+                          value={newSamplingRate}
+                          onChange={(e) => setNewSamplingRate(e.target.value)}
+                          placeholder="250 Hz"
+                          className="bg-white"
+                        />
+                      </div>
+                      <div className="space-y-1">
+                        <label htmlFor="personal-eeg-ch" className="font-semibold text-[#262624] block">
+                          Số kênh
+                        </label>
+                        <Input
+                          id="personal-eeg-ch"
+                          type="number"
+                          value={newChannelsCount}
+                          onChange={(e) => setNewChannelsCount(e.target.value)}
+                          placeholder="8"
+                          className="bg-white"
+                        />
+                      </div>
+                    </>
+                  )}
                   <div className="space-y-1">
                     <label htmlFor="personal-eeg-dur" className="font-semibold text-[#262624] block">
                       Thời lượng
@@ -666,13 +663,17 @@ export function EEGHubPage() {
                   </div>
                   <div className="space-y-1">
                     <label htmlFor="personal-eeg-note" className="font-semibold text-[#262624] block">
-                      Ghi chú
+                      {isProfessional ? 'Ghi chú' : 'Ghi chú cảm giác của bạn'}
                     </label>
                     <Input
                       id="personal-eeg-note"
                       value={newClinicalNote}
                       onChange={(e) => setNewClinicalNote(e.target.value)}
-                      placeholder="Ghi chú ngắn gọn..."
+                      placeholder={
+                        isProfessional
+                          ? 'Ghi chú ngắn gọn...'
+                          : 'VD: Hơi mệt, đau đầu nhẹ...'
+                      }
                       className="bg-white"
                     />
                   </div>
@@ -787,11 +788,11 @@ export function EEGHubPage() {
                           )}
                           aria-hidden
                         />
-                        {rec.status === 'ANALYZED' ? 'Đã đọc' : 'Chờ đọc'}
+                        {rec.status === 'ANALYZED' ? 'Bác sĩ đã xem' : 'Chờ bác sĩ xem'}
                       </span>
                     </div>
                     <p className="text-xs text-[#6E6D68] mt-1">
-                      {rec.patientCode} · {rec.date} · {rec.channelsCount} kênh
+                      {rec.date} · {rec.duration} · {rec.consentedProfessionals.length > 0 ? `Đã chia sẻ ${rec.consentedProfessionals.length} bác sĩ` : 'Riêng tư'}
                     </p>
                   </button>
                 );
@@ -802,18 +803,67 @@ export function EEGHubPage() {
           {/* Selected Record Grid */}
           <div className="grid gap-4 lg:grid-cols-12 items-start">
             <div className="lg:col-span-8 min-w-0 space-y-3">
-              <BrainWaveformViewer
-                waveforms={previewWaveform}
-                samplingRateHz={parseInt(selectedRec.samplingRate, 10) || 250}
-                isProfessional={isProfessional}
-                title={`${selectedRec.patientCode} · [Sóng xem trước minh họa]`}
-                subtitle={`[Sóng xem trước minh họa] · ${selectedRec.channelsCount} kênh · ${selectedRec.samplingRate} · ${selectedRec.montage}`}
-              />
+              {isProfessional ? (
+                <>
+                  <BrainWaveformViewer
+                    waveforms={previewWaveform}
+                    samplingRateHz={parseInt(selectedRec.samplingRate, 10) || 250}
+                    isProfessional={true}
+                    title={`${selectedRec.patientCode} · [Sóng xem trước minh họa]`}
+                    subtitle={`[Sóng xem trước minh họa] · ${selectedRec.channelsCount} kênh · ${selectedRec.samplingRate} · ${selectedRec.montage}`}
+                  />
 
-              <div className="rounded-xl border border-[#DCE6DF] bg-[#F5FAF7] px-4 py-3 text-xs sm:text-sm text-[#262624]">
-                <span className="font-semibold text-[#141413] mr-1.5">Nhận xét:</span>
-                {selectedRec.clinicalNote}
-              </div>
+                  <div className="rounded-xl border border-[#DCE6DF] bg-[#F5FAF7] px-4 py-3 text-xs sm:text-sm text-[#262624]">
+                    <span className="font-semibold text-[#141413] mr-1.5">Nhận xét:</span>
+                    {selectedRec.clinicalNote}
+                  </div>
+                </>
+              ) : (
+                <>
+                  <Card className="p-5 rounded-2xl border-[#DCE6DF] bg-white space-y-3">
+                    <div className="flex flex-wrap items-start justify-between gap-3">
+                      <div className="space-y-1 min-w-0">
+                        <h2 className="text-base font-bold text-[#141413]">{selectedRec.title}</h2>
+                        <p className="text-xs text-[#6E6D68]">
+                          Ghi nhận lúc {selectedRec.date} · Thời lượng {selectedRec.duration}
+                        </p>
+                      </div>
+                      <Link
+                        to={`/consultations?datasetId=${encodeURIComponent(selectedRec.id)}&ask=1`}
+                        className="inline-flex items-center gap-1.5 rounded-xl bg-[#16A34A] hover:bg-[#15803D] px-3.5 py-2 text-xs font-semibold text-white transition-colors shrink-0"
+                      >
+                        <Stethoscope className="size-3.5" aria-hidden />
+                        <span>Gửi hỏi Bác sĩ về bản ghi này</span>
+                      </Link>
+                    </div>
+
+                    <div className="rounded-xl border border-[#DCE6DF] bg-[#F5FAF7] px-4 py-3 text-xs sm:text-sm text-[#262624]">
+                      <span className="font-semibold text-[#141413] mr-1.5">Ghi chú &amp; Nhận xét:</span>
+                      {selectedRec.clinicalNote}
+                    </div>
+                  </Card>
+
+                  <details className="group rounded-2xl border border-[#DCE6DF] bg-white overflow-hidden">
+                    <summary className="list-none cursor-pointer px-4 py-3 flex items-center justify-between gap-2 hover:bg-[#F5FAF7] transition-colors text-xs font-semibold text-[#141413]">
+                      <span className="inline-flex items-center gap-2">
+                        <Activity className="size-4 text-[#15803D]" aria-hidden />
+                        <span>Xem hình ảnh sóng não minh họa (không bắt buộc)</span>
+                      </span>
+                      <ChevronDown className="size-4 text-[#6E6D68] transition-transform group-open:rotate-180" aria-hidden />
+                    </summary>
+                    <div className="border-t border-[#DCE6DF] p-3.5 bg-[#FAFDFB]">
+                      <BrainWaveformViewer
+                        waveforms={previewWaveform}
+                        samplingRateHz={parseInt(selectedRec.samplingRate, 10) || 250}
+                        isProfessional={false}
+                        hideInternalHeader={true}
+                        title={selectedRec.title}
+                        subtitle="Hình ảnh tham khảo — bác sĩ sẽ xem dữ liệu gốc chi tiết"
+                      />
+                    </div>
+                  </details>
+                </>
+              )}
 
               {isProfessional && (
                 <details className="rounded-xl border border-[#DCE6DF] bg-white">
@@ -856,10 +906,19 @@ export function EEGHubPage() {
               <Card className="p-4 border-[#DCE6DF] space-y-3">
                 <div className="text-xs text-[#6E6D68] flex flex-wrap gap-x-2.5 gap-y-1 border-b border-[#DCE6DF] pb-2.5">
                   <span>{selectedRec.duration}</span>
-                  <span>·</span>
-                  <span className="font-mono">{selectedRec.samplingRate}</span>
-                  <span>·</span>
-                  <span className="font-mono">@{selectedRec.ownerUsername}</span>
+                  {isProfessional ? (
+                    <>
+                      <span>·</span>
+                      <span className="font-mono">{selectedRec.samplingRate}</span>
+                      <span>·</span>
+                      <span className="font-mono">@{selectedRec.ownerUsername}</span>
+                    </>
+                  ) : (
+                    <>
+                      <span>·</span>
+                      <span>{selectedRec.date}</span>
+                    </>
+                  )}
                 </div>
 
                 <div className="space-y-2">
@@ -918,15 +977,21 @@ export function EEGHubPage() {
                       </Button>
                     </div>
                     <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-                      {(['dr_minh', 'prof_lan', 'bs_noitru_khang'] as const).map((uname) => (
+                      {(
+                        [
+                          { uname: 'dr_minh', label: isProfessional ? '+dr_minh' : '+ BS. Nguyễn Văn Minh' },
+                          { uname: 'prof_lan', label: isProfessional ? '+prof_lan' : '+ PGS. Trần Mai Lan' },
+                          { uname: 'bs_noitru_khang', label: isProfessional ? '+bs_noitru_khang' : '+ BS. Lê Minh Khang' },
+                        ] as const
+                      ).map((doc) => (
                         <button
-                          key={uname}
+                          key={doc.uname}
                           type="button"
-                          onClick={() => handleGrantConsent(uname)}
+                          onClick={() => handleGrantConsent(doc.uname)}
                           disabled={consentBusy}
-                          className="rounded-md bg-[#EFF6F1] border border-[#DCE6DF] px-2 py-0.5 font-medium text-[#374151] hover:text-[#15803D] hover:bg-[#E2EFE6] transition-colors"
+                          className="rounded-md bg-[#EFF6F1] border border-[#DCE6DF] px-2 py-0.5 font-medium text-[#374151] hover:text-[#15803D] hover:bg-[#E2EFE6] transition-colors cursor-pointer"
                         >
-                          +{uname}
+                          {doc.label}
                         </button>
                       ))}
                     </div>
@@ -936,24 +1001,30 @@ export function EEGHubPage() {
 
               <details className="rounded-xl border border-[#DCE6DF] bg-white">
                 <summary className="list-none cursor-pointer px-4 py-2.5 text-xs font-medium text-[#575652] hover:text-[#141413] flex items-center justify-between">
-                  <span>Phổ tần số &amp; Lịch sử truy cập ({selectedRec.accessHistory.length})</span>
+                  <span>
+                    {isProfessional
+                      ? `Phổ tần số & Lịch sử truy cập (${selectedRec.accessHistory.length})`
+                      : `Lịch sử chia sẻ với bác sĩ (${selectedRec.accessHistory.length})`}
+                  </span>
                   <span aria-hidden>▾</span>
                 </summary>
                 <div className="px-4 pb-4 pt-2 border-t border-[#DCE6DF] space-y-4">
-                  <div className="rounded-lg border border-[#DCE6DF] bg-[#F5FAF7] p-3 text-xs text-[#575652] space-y-2">
-                    <p className="font-medium text-[#262624]">
-                      Chưa có dữ liệu phổ lưu trữ — Mở trên Trạm qEEG để phân tích
-                    </p>
-                    <button
-                      type="button"
-                      onClick={() => switchTab('qeeg')}
-                      className="inline-flex items-center gap-1 rounded-md border border-[#DCE6DF] bg-white px-2.5 py-1 text-[11px] font-semibold text-[#15803D] hover:bg-[#ECFDF3] transition-colors"
-                    >
-                      Mở Trạm qEEG để phân tích phổ →
-                    </button>
-                  </div>
+                  {isProfessional && (
+                    <div className="rounded-lg border border-[#DCE6DF] bg-[#F5FAF7] p-3 text-xs text-[#575652] space-y-2">
+                      <p className="font-medium text-[#262624]">
+                        Chưa có dữ liệu phổ lưu trữ — Mở trên Trạm qEEG để phân tích
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => switchTab('qeeg')}
+                        className="inline-flex items-center gap-1 rounded-md border border-[#DCE6DF] bg-white px-2.5 py-1 text-[11px] font-semibold text-[#15803D] hover:bg-[#ECFDF3] transition-colors"
+                      >
+                        Mở Trạm qEEG để phân tích phổ →
+                      </button>
+                    </div>
+                  )}
 
-                  <div className="space-y-1.5 border-t border-[#DCE6DF] pt-3">
+                  <div className={cn('space-y-1.5', isProfessional && 'border-t border-[#DCE6DF] pt-3')}>
                     {selectedRec.accessHistory.map((entry) => (
                       <div
                         key={entry.id}

@@ -69,9 +69,13 @@ export function ConsultPage() {
 
   // Ask form
   const [title, setTitle] = useState('');
-  const [category, setCategory] = useState<ClinicalCategory>('SLEEP_COGNITIVE');
+  const [category, setCategory] = useState<ClinicalCategory>(() => {
+    const paramCat = searchParams.get('category') as ClinicalCategory | null;
+    if (paramCat && CATEGORIES.some((c) => c.id === paramCat)) return paramCat;
+    return 'SLEEP_COGNITIVE';
+  });
   const [symptom, setSymptom] = useState('');
-  const [datasetId, setDatasetId] = useState('');
+  const [datasetId, setDatasetId] = useState(() => searchParams.get('datasetId') || '');
   const [bounty, setBounty] = useState(30);
   const [formErr, setFormErr] = useState<string | null>(null);
 
@@ -82,10 +86,17 @@ export function ConsultPage() {
   const [actionErr, setActionErr] = useState<string | null>(null);
 
   useEffect(() => {
-    if (searchParams.get('ask') === '1') {
+    const askParam = searchParams.get('ask');
+    const datasetParam = searchParams.get('datasetId');
+    const catParam = searchParams.get('category') as ClinicalCategory | null;
+    if (datasetParam) setDatasetId(datasetParam);
+    if (catParam && CATEGORIES.some((c) => c.id === catParam)) setCategory(catParam);
+    if (askParam === '1' || datasetParam) {
       setAskOpen(true);
       const next = new URLSearchParams(searchParams);
       next.delete('ask');
+      next.delete('datasetId');
+      next.delete('category');
       setSearchParams(next, { replace: true });
     }
   }, [searchParams, setSearchParams]);
