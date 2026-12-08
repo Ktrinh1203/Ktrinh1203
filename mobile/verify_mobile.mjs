@@ -380,51 +380,30 @@ try {
   await checkStoryStripUnclipped(page, 'chat-inbox-375');
   await shot(page, '14_toolbar_settled_general_375');
 
-  // 1e. EEG Tab: 5-Tab Clinical Workstation + Waveform scrub + CSV auto-Hz + Extreme DAR + Persistence + Device simulate
+  // 1e. EEG Tab (General User Layperson View): Plain-language summary + Optional waveform accordion + CSV + Persistence + Device + History
   await page.click('nav[aria-label="Điều hướng chính"] a[href="/eeg"]');
   await page.waitForURL('**/eeg');
-  await page.waitForSelector('svg[aria-label="Biểu đồ sóng não 6 kênh"]');
-  await page.locator('[role="tablist"][aria-label="Các mục đọc EEG lâm sàng"]').waitFor({ state: 'visible', timeout: 8000 });
+  await page.waitForSelector('text=Độ rõ của bản đo', { timeout: 8000 });
+  await page.waitForSelector('text=Gửi bản ghi này cho Bác sĩ xem', { timeout: 8000 });
   await checkPillTabsPadding(page, 'eeg-general-375');
   await checkNoHorizontalOverflow(page, 'eeg-general-375');
 
   const eegMainText = (await page.locator('main').textContent()) ?? '';
   assert(
-    eegMainText.includes('6 kênh') && !/\b6ch\b/i.test(eegMainText),
-    'General Mode EEG displays plain-language "6 kênh" instead of "6ch"',
+    eegMainText.includes('Thư giãn & tỉnh táo') && eegMainText.includes('Cân bằng hai bên não'),
+    'General Mode EEG displays plain-language wellness summary cards for lay users',
   );
   assert(
-    !/LVO Trái|Khóa tPA|Chống chỉ định tPA|ỨNG VIÊN TIÊU SỢI HUYẾT|Ngủ sâu N3|Thùy Thái dương/i.test(eegMainText),
-    'EEG screen contains zero legacy unsafe clinical labels',
+    !/LVO Trái|Khóa tPA|Chống chỉ định tPA|ỨNG VIÊN TIÊU SỢI HUYẾT|Ngủ sâu N3|Thùy Thái dương|\bDAR\b|\bBSI\b|\bTAR\b|\bwPLI\b/i.test(eegMainText),
+    'General Mode EEG hides specialist QEEG jargon and legacy unsafe clinical labels',
   );
 
-  // Check default Tab 2 (2. Sóng EEG) pointer scrub
-  const svgBox = await page.locator('svg[aria-label="Biểu đồ sóng não 6 kênh"]').boundingBox();
-  if (svgBox) {
-    await page.mouse.move(svgBox.x + svgBox.width * 0.4, svgBox.y + svgBox.height * 0.5);
-    await page.mouse.down();
-    await page.mouse.move(svgBox.x + svgBox.width * 0.65, svgBox.y + svgBox.height * 0.5, { steps: 6 });
-    await page.mouse.up();
-    await page.waitForTimeout(200);
-  }
-  const scrubReadout = await page.locator('text=/\\d+\\.\\d{2}s/').first().textContent().catch(() => null);
-  assert(Boolean(scrubReadout), `EEG waveform pointer scrub updated timestamp readout (${scrubReadout})`);
+  // Expand optional illustrative waveform preview and verify SVG renders cleanly
+  await page.locator('details summary:has-text("Xem hình ảnh sóng não")').click();
+  await page.waitForSelector('svg[aria-label="Biểu đồ sóng não 6 kênh"]', { state: 'visible', timeout: 8000 });
   await shot(page, '04_mobile_eeg_general_375');
 
-  // Verify Kho mẫu BottomSheet lists both groups without unsafe labels
-  await page.click('button:has-text("Kho mẫu")');
-  await page.waitForSelector('[role="dialog"]:has-text("Kho mẫu EEG")');
-  const sampleSheetText = (await page.locator('[role="dialog"]').textContent()) ?? '';
-  assert(
-    sampleSheetText.includes('Tình huống mẫu mô phỏng') &&
-      sampleSheetText.includes('Mẫu tệp phần cứng') &&
-      !/LVO Trái|Khóa tPA|Ngủ sâu N3/i.test(sampleSheetText),
-    'Kho mẫu BottomSheet shows grouped simulated & hardware cases with safe clinical labels',
-  );
-  await page.click('[role="dialog"] button[aria-label="Đóng"]');
-  await page.waitForTimeout(150);
-
-  // Upload real EEG CSV at 250 Hz -> backend auto-detects 250 Hz (no hardcoded 500 Hz!) + extreme DAR check on Tab 3
+  // Upload real EEG CSV at 250 Hz -> persists cleanly across tab switches
   const csvLines = ['time,F3,F4,C3,C4,O1,O2'];
   for (let i = 0; i < 600; i++) {
     const t = (i / 250).toFixed(4);
@@ -436,28 +415,10 @@ try {
     mimeType: 'text/csv',
     buffer: Buffer.from(csvLines.join('\n')),
   });
-  await page.waitForSelector('text=CSV: mobile_verify.csv', { timeout: 8000 });
-  const csvContextLine = (await page.locator('main').textContent()) ?? '';
-  assert(
-    csvContextLine.includes('250 Hz'),
-    `CSV upload auto-detects 250 Hz from time column instead of forcing 500 Hz`,
-  );
+  await page.waitForSelector('text=mobile_verify.csv', { timeout: 8000 });
+  await checkNoHorizontalOverflow(page, 'eeg-csv-general-375');
 
-  // Switch to Tab 3 (3. QEEG) to verify DAR/BSI/Alpha + extreme DAR formatting + Topomap
-  await page.click('[role="tab"]:has-text("3. QEEG")');
-  await page.waitForSelector('#mob-sec-qeeg');
-  await checkNoHorizontalOverflow(page, 'eeg-csv-extreme-dar-375');
-  const genStatText = (await page.locator('#mob-sec-qeeg .grid.grid-cols-3').last().textContent()) ?? '';
-  assert(
-    genStatText.includes('DAR') &&
-      genStatText.includes('BSI') &&
-      genStatText.includes('Đỉnh Alpha'),
-    `Tab 3 QEEG renders DAR / BSI / Đỉnh Alpha metrics (${genStatText.trim()})`,
-  );
-  const darText = await page.locator('#mob-sec-qeeg .grid.grid-cols-3').last().locator('.font-mono').first().textContent();
-  assert(Boolean(darText && darText.length <= 6), `Extreme CSV DAR formatted compactly without overflow (${darText})`);
-
-  // Switch to Thiết bị -> trigger Đo mẫu ổn định -> switch back to Phân tích -> CSV must still be active!
+  // Switch to Thiết bị -> trigger Đo mẫu ổn định -> switch back to Kiểm tra -> CSV must still be active!
   await page.click('button:has-text("Thiết bị")');
   await page.locator('button[aria-pressed="true"]:has-text("Thiết bị")').waitFor({ state: 'visible', timeout: 5000 });
   await page.waitForFunction(() => !document.querySelector('main [role="status"] svg.animate-spin'), { timeout: 8000 });
@@ -470,18 +431,17 @@ try {
     assert(Boolean(devStatus && devStatus.includes('mẫu')), `Device simulate burst succeeded with feedback (${devStatus})`);
   }
 
-  await page.click('button:has-text("Phân tích")');
+  await page.click('button:has-text("Kiểm tra")');
   await page.waitForTimeout(400);
-  const csvStillActive = await page.locator('text=CSV: mobile_verify.csv').isVisible();
+  const csvStillActive = await page.locator('text=mobile_verify.csv').first().isVisible();
   assert(csvStillActive, 'Uploaded CSV analysis persists after switching to Thiết bị and back');
-  // Dismiss CSV back to preset
-  await page.click('button[aria-label="Quay về mẫu chuẩn"]');
-  await page.waitForTimeout(400);
 
-  await page.click('button:has-text("Đã lưu")');
-  await page.locator('button[aria-pressed="true"]:has-text("Đã lưu")').waitFor({ state: 'visible', timeout: 5000 });
+  await page.click('button:has-text("Lịch sử")');
+  await page.locator('button[aria-pressed="true"]:has-text("Lịch sử")').waitFor({ state: 'visible', timeout: 5000 });
   await page.waitForFunction(() => !document.querySelector('main [role="status"] svg.animate-spin'), { timeout: 8000 });
   await checkNoHorizontalOverflow(page, 'eeg-saved-375');
+  const savedHistoryText = (await page.locator('main').textContent()) ?? '';
+  assert(!/qEEG Epoch/i.test(savedHistoryText), 'General Mode saved history hides "(qEEG Epoch)" technical jargon');
 
   // 1f. Consult Tab: Urgent badge + Short keyboard viewport Ask Doctor Sheet
   await page.click('nav[aria-label="Điều hướng chính"] a[href="/consult"]');

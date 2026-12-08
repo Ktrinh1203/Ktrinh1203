@@ -4835,7 +4835,7 @@ export function EegPage() {
                       <p className="mt-1 text-[11px] text-[#5B6860] tabular-nums">
                         {isProfessional
                           ? `${rec.patientCode} · ${rec.channelsCount} kênh · ${rec.samplingRate}`
-                          : `${rec.date} · ${rec.duration} · ${rec.status === 'ANALYZED' ? 'Bác sĩ đã xem' : 'Chờ bác sĩ xem'}`}
+                          : `${rec.date} · ${rec.duration.replace(/\s*\(qEEG Epoch\)/gi, '')} · ${rec.status === 'ANALYZED' ? 'Bác sĩ đã xem' : 'Chờ bác sĩ xem'}`}
                       </p>
                     </button>
                   );

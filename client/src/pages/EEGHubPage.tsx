@@ -807,7 +807,7 @@ export function EEGHubPage() {
                       </span>
                     </div>
                     <p className="text-xs text-[#6E6D68] mt-1">
-                      {rec.date} · {rec.duration} · {rec.consentedProfessionals.length > 0 ? `Đã chia sẻ ${rec.consentedProfessionals.length} bác sĩ` : 'Riêng tư'}
+                      {rec.date} · {rec.duration.replace(/\s*\(qEEG Epoch\)/gi, '')} · {rec.consentedProfessionals.length > 0 ? `Đã chia sẻ ${rec.consentedProfessionals.length} bác sĩ` : 'Riêng tư'}
                     </p>
                   </button>
                 );
@@ -840,7 +840,7 @@ export function EEGHubPage() {
                       <div className="space-y-1 min-w-0">
                         <h2 className="text-base font-bold text-[#141413]">{selectedRec.title}</h2>
                         <p className="text-xs text-[#6E6D68]">
-                          Ghi nhận lúc {selectedRec.date} · Thời lượng {selectedRec.duration}
+                          Ghi nhận lúc {selectedRec.date} · Thời lượng {selectedRec.duration.replace(/\s*\(qEEG Epoch\)/gi, '')}
                         </p>
                       </div>
                       <Link
