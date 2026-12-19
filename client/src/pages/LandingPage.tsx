@@ -15,7 +15,7 @@ function resolveInitialLang(urlLang: string | null): LandingLang {
   } catch {
     // Ignore storage access errors in restricted contexts
   }
-  return 'en';
+  return 'vi';
 }
 
 function usePrefersReducedMotion() {
@@ -467,14 +467,14 @@ export function LandingPage() {
 
           <div className="relative aspect-[16/9] w-full lg:aspect-auto lg:absolute lg:inset-0 lg:z-0">
             <img
-              src={assetUrl('landing/story/hero-editorial.jpg')}
+              src={assetUrl('landing/elderly-home-finished.jpg')}
               alt={copy.hero.imageAlt}
-              width={1920}
-              height={1080}
+              width={1600}
+              height={1200}
               loading="eager"
               decoding="async"
               fetchPriority="high"
-              className="block h-full w-full object-cover object-[76%_20%] lg:object-[78%_28%]"
+              className="block h-full w-full object-cover object-[70%_20%] lg:object-[72%_25%]"
             />
             <div
               aria-hidden="true"
@@ -491,7 +491,7 @@ export function LandingPage() {
               alt={copy.why.imageAlt}
               width={1920}
               height={1080}
-              loading="lazy"
+              loading="eager"
               decoding="async"
               className="block h-full w-full object-cover object-[28%_center] md:object-left"
             />
@@ -529,28 +529,28 @@ export function LandingPage() {
             </div>
 
             <div className="grid items-stretch gap-6 lg:grid-cols-12">
-              <div className="lg:col-span-8 overflow-hidden rounded-3xl bg-[#F5F7F5] shadow-[0_24px_60px_-28px_rgba(14,52,30,0.16)]">
+              <div className="lg:col-span-8 overflow-hidden rounded-3xl border border-[#E5EBE7] bg-white shadow-[0_24px_60px_-28px_rgba(14,52,30,0.16)] flex items-center justify-center">
                 <img
-                  src={assetUrl('landing/story/device-prototype-studio.jpg')}
+                  src={assetUrl('landing/device-holter-finished.jpg')}
                   alt={copy.signal.studioImageAlt}
-                  width={1920}
-                  height={1080}
-                  loading="lazy"
+                  width={1600}
+                  height={900}
+                  loading="eager"
                   decoding="async"
-                  className="block h-full w-full object-cover"
+                  className="block h-full w-full object-contain bg-white p-4 sm:p-6"
                 />
               </div>
 
               <div className="lg:col-span-4 flex flex-col gap-5">
-                <div className="flex-1 overflow-hidden rounded-3xl bg-[#F5F7F5] shadow-[0_20px_50px_-26px_rgba(14,52,30,0.14)] aspect-[4/3] lg:aspect-auto">
+                <div className="flex-1 overflow-hidden rounded-3xl border border-[#E5EBE7] bg-[#F6FAF7] shadow-[0_20px_50px_-26px_rgba(14,52,30,0.14)] aspect-[4/3] lg:aspect-auto flex items-center justify-center">
                   <img
-                    src={assetUrl('landing/story/device-sensor-macro.jpg')}
+                    src={assetUrl('landing/family-remote-monitoring.png')}
                     alt={copy.signal.macroImageAlt}
-                    width={1200}
-                    height={900}
-                    loading="lazy"
+                    width={1500}
+                    height={1125}
+                    loading="eager"
                     decoding="async"
-                    className="block h-full w-full object-cover"
+                    className="block h-full w-full object-contain bg-[#F6FAF7] p-1"
                   />
                 </div>
                 <AlphaWaveLine
@@ -588,7 +588,7 @@ export function LandingPage() {
                       alt={item.imageAlt}
                       width={1200}
                       height={900}
-                      loading="lazy"
+                      loading="eager"
                       decoding="async"
                       className="block h-full w-full object-cover object-[50%_20%]"
                     />
@@ -685,7 +685,7 @@ export function LandingPage() {
                         alt={activeExperience.desktopAlt}
                         width={1440}
                         height={900}
-                        loading="lazy"
+                        loading="eager"
                         decoding="async"
                         className="block h-full w-full object-cover object-top"
                       />
@@ -706,7 +706,7 @@ export function LandingPage() {
                           alt={activeExperience.mobileAlt}
                           width={375}
                           height={812}
-                          loading="lazy"
+                          loading="eager"
                           decoding="async"
                           className="block h-full w-full object-cover object-top"
                         />

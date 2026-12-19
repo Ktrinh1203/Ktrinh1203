@@ -368,17 +368,17 @@ export function NeuralDatabasePanel({ isProfessional = false }: NeuralDatabasePa
           >
             <table className="w-full text-left border-collapse text-xs">
               <thead>
-                <tr className="border-b border-slate-200 bg-slate-100/80 text-[11px] font-bold uppercase tracking-wider text-slate-600">
-                  <th className="py-2.5 px-3.5">Mã mẫu</th>
-                  <th className="py-2.5 px-3.5">Nhóm bệnh lý</th>
-                  <th className="py-2.5 px-3.5">Nhãn chuẩn</th>
-                  <th className="py-2.5 px-3.5">Tập dữ liệu</th>
-                  <th className="py-2.5 px-3.5 text-right">DAR</th>
-                  <th className="py-2.5 px-3.5 text-right">BSI</th>
-                  <th className="py-2.5 px-3.5 text-right">TAR</th>
-                  <th className="py-2.5 px-3.5 text-right">wPLI</th>
-                  <th className="py-2.5 px-3.5">Xác minh</th>
-                  <th className="py-2.5 px-3.5 text-right">Thao tác</th>
+                <tr className="border-b border-slate-200 bg-slate-100/80 text-[10.5px] font-bold uppercase tracking-wide text-slate-600">
+                  <th className="py-2.5 pl-2.5 pr-1.5 whitespace-nowrap">Mã mẫu</th>
+                  <th className="py-2.5 px-1.5 whitespace-nowrap">Nhóm bệnh lý</th>
+                  <th className="py-2.5 px-1.5 whitespace-nowrap">Nhãn chuẩn</th>
+                  <th className="py-2.5 px-1.5 whitespace-nowrap">Tập</th>
+                  <th className="py-2.5 px-1.5 text-right whitespace-nowrap">DAR</th>
+                  <th className="py-2.5 px-1.5 text-right whitespace-nowrap">BSI</th>
+                  <th className="py-2.5 px-1.5 text-right whitespace-nowrap">TAR</th>
+                  <th className="py-2.5 px-1.5 text-right whitespace-nowrap">wPLI</th>
+                  <th className="py-2.5 px-1.5 whitespace-nowrap">Xác minh</th>
+                  <th className="py-2.5 pl-1.5 pr-2.5 text-right whitespace-nowrap">Thao tác</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200/80">
@@ -388,80 +388,84 @@ export function NeuralDatabasePanel({ isProfessional = false }: NeuralDatabasePa
                   const splitMeta = DATASET_SPLIT_META[sample.split];
                   return (
                     <tr key={sample.id} className="hover:bg-slate-50/90">
-                      <td className="py-2.5 px-3.5 whitespace-nowrap">
+                      <td className="py-2.5 pl-2.5 pr-1.5 whitespace-nowrap">
                         <div className="font-mono font-bold text-[#1E3A5F]">{sample.subjectCode}</div>
                         <div className="text-[10px] font-mono text-slate-500">
                           {sample.channelsCount}ch · {sample.samplingRateHz}Hz · Q={(sample.signalQualityScore * 100).toFixed(0)}%
                         </div>
                       </td>
-                      <td className="py-2.5 px-3.5 whitespace-nowrap">
+                      <td className="py-2.5 px-1.5 whitespace-nowrap">
                         <span
                           className={cn(
-                            'inline-flex rounded border px-2 py-0.5 text-[10.5px] font-bold',
+                            'inline-flex rounded border px-1.5 py-0.5 text-[10.5px] font-bold',
                             catMeta.badgeCls,
                           )}
                         >
                           {catMeta.shortLabel}
                         </span>
                       </td>
-                      <td className="py-2.5 px-3.5 whitespace-nowrap">
+                      <td className="py-2.5 px-1.5 whitespace-nowrap">
                         <span
                           className={cn(
-                            'inline-flex rounded border px-2 py-0.5 text-[10.5px] font-bold',
+                            'inline-flex rounded border px-1.5 py-0.5 text-[10.5px] font-bold',
                             lblMeta.badgeCls,
                           )}
                         >
                           {lblMeta.shortLabel}
                         </span>
                       </td>
-                      <td className="py-2.5 px-3.5 whitespace-nowrap">
+                      <td className="py-2.5 px-1.5 whitespace-nowrap">
                         <span
                           className={cn(
-                            'inline-flex rounded border px-2 py-0.5 text-[10.5px] font-mono font-bold',
+                            'inline-flex rounded border px-1.5 py-0.5 text-[10.5px] font-mono font-bold',
                             splitMeta.badgeCls,
                           )}
                         >
                           {splitMeta.shortLabel}
                         </span>
                       </td>
-                      <td className="py-2.5 px-3.5 text-right font-mono font-bold text-slate-900 tabular-nums">
+                      <td className="py-2.5 px-1.5 text-right font-mono font-bold text-slate-900 tabular-nums">
                         {sample.dar.toFixed(2)}
                       </td>
-                      <td className="py-2.5 px-3.5 text-right font-mono font-semibold text-slate-800 tabular-nums">
+                      <td className="py-2.5 px-1.5 text-right font-mono font-semibold text-slate-800 tabular-nums">
                         {sample.bsi.toFixed(3)}
                       </td>
-                      <td className="py-2.5 px-3.5 text-right font-mono text-slate-700 tabular-nums">
+                      <td className="py-2.5 px-1.5 text-right font-mono text-slate-700 tabular-nums">
                         {sample.tar.toFixed(2)}
                       </td>
-                      <td className="py-2.5 px-3.5 text-right font-mono text-slate-700 tabular-nums">
+                      <td className="py-2.5 px-1.5 text-right font-mono text-slate-700 tabular-nums">
                         {sample.wpli.toFixed(2)}
                       </td>
-                      <td className="py-2.5 px-3.5 whitespace-nowrap">
+                      <td className="py-2.5 px-1.5 whitespace-nowrap">
                         {sample.verifiedBy ? (
-                          <span className="inline-flex items-center gap-1 rounded bg-emerald-50 border border-emerald-200 px-2 py-0.5 text-[10.5px] font-bold text-emerald-800">
+                          <span className="inline-flex items-center gap-1 rounded bg-emerald-50 border border-emerald-200 px-1.5 py-0.5 text-[10.5px] font-bold text-emerald-800">
                             <CheckCircle2 className="size-3" aria-hidden />
                             @{sample.verifiedBy.username}
                           </span>
                         ) : (
-                          <span className="text-[11px] text-slate-400">Chờ duyệt nhãn</span>
+                          <span className="text-[11px] text-slate-400">Chờ duyệt</span>
                         )}
                       </td>
-                      <td className="py-2.5 px-3.5 text-right whitespace-nowrap">
-                        <div className="inline-flex items-center gap-1.5">
+                      <td className="py-2.5 pl-1.5 pr-2.5 text-right whitespace-nowrap">
+                        <div className="inline-flex items-center gap-1">
                           <Button
                             type="button"
                             size="xs"
                             variant="outline"
+                            title="Xem chi tiết mẫu"
+                            aria-label={`Xem chi tiết mẫu ${sample.subjectCode}`}
+                            className="whitespace-nowrap shrink-0"
                             onClick={() => openInspection(sample)}
                             icon={<Eye className="size-3" aria-hidden />}
                           >
-                            Xem chi tiết mẫu
+                            Xem
                           </Button>
                           {isVerifiedHCP && !sample.verifiedById && (
                             <Button
                               type="button"
                               size="xs"
                               variant="accent"
+                              className="whitespace-nowrap shrink-0"
                               loading={verifyMutation.isPending}
                               onClick={() => verifyMutation.mutate({ id: sample.id })}
                               icon={<ShieldCheck className="size-3" aria-hidden />}

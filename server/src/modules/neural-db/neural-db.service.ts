@@ -225,7 +225,42 @@ export async function getNeuralSampleById(requesterId: string, sampleId: string)
   return formatNeuralSample(row);
 }
 
+const DEDUP_WINDOW_MS = 24 * 60 * 60 * 1000;
+
 export async function createNeuralSample(uploaderId: string, input: CreateNeuralSampleInput) {
+  const normalizedSubjectCode = input.subjectCode.trim().toLowerCase();
+  const roundedDar = Math.round(input.dar * 1000);
+  const roundedBsi = Math.round(input.bsi * 1000);
+  const roundedTar = Math.round(input.tar * 1000);
+  const recentCutoff = new Date(Date.now() - DEDUP_WINDOW_MS);
+
+  const recentCandidates = await prisma.neuralTrainingSample.findMany({
+    where: {
+      uploaderId,
+      clinicalCategory: input.clinicalCategory,
+      groundTruthLabel: input.groundTruthLabel,
+      createdAt: { gte: recentCutoff },
+    },
+    orderBy: { createdAt: 'desc' },
+    take: 25,
+    include: neuralSampleInclude,
+  });
+
+  const duplicate = recentCandidates.find((existing) => {
+    const sameSubject =
+      normalizedSubjectCode.length > 0 &&
+      existing.subjectCode.trim().toLowerCase() === normalizedSubjectCode;
+    const sameDar = Math.round(existing.dar * 1000) === roundedDar;
+    const sameBsi = Math.round(existing.bsi * 1000) === roundedBsi;
+    const sameTar = Math.round(existing.tar * 1000) === roundedTar;
+
+    return (sameSubject && sameDar && sameBsi) || (sameDar && sameBsi && sameTar);
+  });
+
+  if (duplicate) {
+    return formatNeuralSample(duplicate);
+  }
+
   const row = await prisma.neuralTrainingSample.create({
     data: {
       datasetId: input.datasetId ?? null,

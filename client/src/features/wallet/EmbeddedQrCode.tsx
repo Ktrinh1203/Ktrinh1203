@@ -122,7 +122,7 @@ export function EmbeddedQrCode({
     if (Number.isFinite(createdMs) && Number.isFinite(expiresMs) && expiresMs > createdMs) {
       return Math.max(60, Math.round((expiresMs - createdMs) / 1000));
     }
-    return 600;
+    return 180;
   }, [orderTtlSeconds, syncedOrder.createdAt, syncedOrder.expiresAt]);
 
   const [remainingSeconds, setRemainingSeconds] = useState<number>(() =>

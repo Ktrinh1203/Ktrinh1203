@@ -314,6 +314,7 @@ export function FeedPage() {
   if (!isProfessional) {
     return (
       <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,620px)_300px] gap-7 items-start">
+        <h1 className="sr-only">Bảng tin NeuroLink</h1>
         {renderStreamSheet(false)}
 
         {/* Right Editorial Sidebar */}
@@ -330,6 +331,7 @@ export function FeedPage() {
 
   return (
     <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,620px)_300px] gap-7 items-start">
+      <h1 className="sr-only">Bảng tin NeuroLink</h1>
       {renderStreamSheet(true)}
 
       {/* Professional Right Editorial Sidebar */}

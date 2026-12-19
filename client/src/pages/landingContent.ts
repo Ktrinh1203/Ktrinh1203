@@ -120,7 +120,7 @@ export const LANDING_COPY: Record<LandingLang, LandingCopy> = {
       primaryCtaAuthed: 'Open Feed',
       scrollCta: 'Discover the story',
       imageAlt:
-        'Woman wearing a soft minimalist fabric brain-sensing headband in warm natural morning light.',
+        'Elderly user resting calmly by a sunlit home window wearing the teal and beige NeuroLink EEG headband connected to a compact Holter unit.',
     },
     why: {
       headline: "Brain health shouldn't feel distant or confusing.",
@@ -132,9 +132,9 @@ export const LANDING_COPY: Record<LandingLang, LandingCopy> = {
       headline: 'From subtle signals to human understanding.',
       lead: 'Our non-invasive headband concept gently reads surface signals and translates them into clear brainwave views for everyday awareness and specialist guidance.',
       studioImageAlt:
-        'Studio view of the NeuroLink research prototype headband, compact silver and sage sensor module, and braided sensor leads.',
+        'Studio view of the finished teal and beige NeuroLink EEG headband connected to its compact portable Holter signal monitor.',
       macroImageAlt:
-        'Close-up macro photograph of smooth silver and gold surface sensor discs mounted on a woven sage headband.',
+        'NeuroLink family remote monitoring interface showing live 4-channel EEG rhythms, sleep recovery, and real-time caregiver alerts.',
       waveLabel: 'Calm Alpha rhythm illustration',
       waveCaption: 'Gentle Alpha rhythm',
       prototypeNote:
@@ -147,12 +147,12 @@ export const LANDING_COPY: Record<LandingLang, LandingCopy> = {
       items: [
         {
           id: 'general',
-          role: 'General Users',
+          role: 'General Users & Families',
           description:
             'Track daily sleep and alertness, explore sample or personal brainwave recordings, and ask verified doctors clear questions.',
-          image: '/landing/story/persona-user.jpg',
+          image: '/landing/family-onboarding-finished.jpg',
           imageAlt:
-            'Young adult resting peacefully beside a sunlit window in a calm home setting.',
+            'Family members onboarding together with the NeuroLink headband kit and checking a stable EEG signal on mobile.',
         },
         {
           id: 'doctor',
@@ -270,7 +270,7 @@ export const LANDING_COPY: Record<LandingLang, LandingCopy> = {
       primaryCtaAuthed: 'Vào Bảng tin',
       scrollCta: 'Tìm hiểu thêm',
       imageAlt:
-        'Người dùng đeo vòng cảm biến vải mềm tối giản trong ánh sáng tự nhiên buổi sáng.',
+        'Người dùng cao tuổi thư giãn bên cửa sổ ngập nắng tại nhà khi đang đeo vòng đo sóng não NeuroLink xanh ngọc và be nối với hộp Holter nhỏ gọn.',
     },
     why: {
       headline: 'Chăm sóc sức khỏe não bộ không nên quá khó hiểu.',
@@ -282,9 +282,9 @@ export const LANDING_COPY: Record<LandingLang, LandingCopy> = {
       headline: 'Đọc nhịp sóng não dễ hiểu ngay tại nhà.',
       lead: 'Nguyên mẫu vòng đeo cảm biến ngoài da không xâm lấn giúp ghi nhận tín hiệu điện não nhẹ nhàng, hiển thị thành biểu đồ trực quan để bạn tự theo dõi hoặc gửi bác sĩ xem trước.',
       studioImageAlt:
-        'Nguyên mẫu thiết bị đo điện não ngoài da tối giản gồm vòng đeo vải mềm và mô-đun cảm biến nhỏ gọn.',
+        'Ảnh studio thiết bị vòng đeo đầu NeuroLink hoàn thiện màu xanh ngọc phối be kết nối trực tiếp với hộp thu tín hiệu Holter cầm tay.',
       macroImageAlt:
-        'Ảnh chụp cận cảnh sắc nét các điện cực khô ngoài da gắn trên dây vải kỹ thuật.',
+        'Giao diện theo dõi người thân từ xa trên NeuroLink hiển thị nhịp Alpha 4 kênh theo thời gian thực và cảnh báo gửi bác sĩ.',
       waveLabel: 'Minh họa nhịp sóng Alpha',
       waveCaption: 'Nhịp sóng Alpha khi thư giãn',
       prototypeNote:
@@ -298,12 +298,12 @@ export const LANDING_COPY: Record<LandingLang, LandingCopy> = {
       items: [
         {
           id: 'general',
-          role: 'Người dùng hằng ngày',
+          role: 'Người dùng & Gia đình',
           description:
-            'Ghi lại giấc ngủ và độ tỉnh táo mỗi ngày, xem biểu đồ sóng não dễ đọc và gửi câu hỏi tới bác sĩ đã được xác thực.',
-          image: '/landing/story/persona-user.jpg',
+            'Ghi lại giấc ngủ và độ tỉnh táo mỗi ngày, theo dõi người thân từ xa và gửi câu hỏi tới bác sĩ đã được xác thực.',
+          image: '/landing/family-onboarding-finished.jpg',
           imageAlt:
-            'Người trẻ nghỉ ngơi thư giãn bên cửa sổ tràn ngập ánh nắng sớm trong không gian yên tĩnh.',
+            'Con gái cùng cha mở hộp thiết bị NeuroLink và kiểm tra tín hiệu sóng não ổn định trên điện thoại ngay tại nhà.',
         },
         {
           id: 'doctor',

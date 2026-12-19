@@ -11,7 +11,8 @@ import './index.css';
 const queryClient = new QueryClient({
   defaultOptions: {
     queries: {
-      staleTime: 30 * 1000,
+      staleTime: 20_000,
+      gcTime: 120_000,
       refetchOnWindowFocus: false,
       // Do not retry client errors (401/403/404...), only transient failures.
       retry: (count, err) => !(err instanceof ApiError && err.status >= 400 && err.status < 500) && count < 2,

@@ -37,7 +37,8 @@ export function ChatPopupDock() {
     queryFn: () => messagesApi.getConversations(),
     enabled: Boolean(user),
     staleTime: 30_000,
-    refetchInterval: isOpen ? 10000 : false,
+    refetchInterval: isOpen ? 15_000 : false,
+    refetchIntervalInBackground: false,
   });
 
   const conversations = convData?.conversations ?? [];
@@ -75,7 +76,8 @@ export function ChatPopupDock() {
     queryKey: ['messages', activeConvId],
     queryFn: () => messagesApi.getMessages(activeConvId!),
     enabled: Boolean(user && isOpen && !isMinimized && activeConvId && !isMessagesRoute),
-    refetchInterval: 3000,
+    refetchInterval: 15_000,
+    refetchIntervalInBackground: false,
   });
 
   const messages = msgData?.items ?? [];

@@ -11,6 +11,9 @@ export default defineConfig({
     port: 5174,
     strictPort: true,
     allowedHosts: true,
+    watch: {
+      ignored: ['**/android/**', '**/dist/**'],
+    },
     proxy: {
       '/api': { target: 'http://127.0.0.1:4000', changeOrigin: false },
       '/uploads': { target: 'http://127.0.0.1:4000', changeOrigin: false },

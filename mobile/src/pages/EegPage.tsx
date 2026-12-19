@@ -711,7 +711,8 @@ function MobileClinicalWaveform({
   const [windowOffsetSec, setWindowOffsetSec] = useState(0);
   const [playing, setPlaying] = useState(false);
   const [scrubIdx, setScrubIdx] = useState<number | null>(null);
-  const [sweep, setSweep] = useState(0);
+  const sweepRef = useRef(0);
+  const sweepLineRef = useRef<SVGLineElement | null>(null);
   const draggingRef = useRef(false);
   const internalSvgRef = useRef<SVGSVGElement | null>(null);
 
@@ -781,21 +782,6 @@ function MobileClinicalWaveform({
     return m;
   }, [channelQuality]);
 
-  useEffect(() => {
-    if (!playing || nTotal < 2) return;
-    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
-    let raf = 0;
-    let last = performance.now();
-    const tick = (now: number) => {
-      const dt = (now - last) / 1000;
-      last = now;
-      setSweep((p) => (p + dt / Math.max(3.5, windowDurationSec)) % 1);
-      raf = requestAnimationFrame(tick);
-    };
-    raf = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(raf);
-  }, [playing, nTotal, windowDurationSec]);
-
   const width = 420;
   const labelW = 92;
   const rightPad = 12;
@@ -804,6 +790,51 @@ function MobileClinicalWaveform({
   const topPad = 18;
   const bottomPad = 20;
   const height = topPad + channels.length * laneH + bottomPad;
+
+  useEffect(() => {
+    if (!playing || nTotal < 2) return;
+    if (
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    ) {
+      return;
+    }
+    let raf = 0;
+    let last = performance.now();
+    const duration = Math.max(3.5, windowDurationSec);
+    const tick = (now: number) => {
+      raf = 0;
+      if (document.hidden) return;
+      const dt = (now - last) / 1000;
+      last = now;
+      sweepRef.current = (sweepRef.current + dt / duration) % 1;
+      const xStr = (labelW + sweepRef.current * plotW).toFixed(2);
+      if (sweepLineRef.current) {
+        sweepLineRef.current.setAttribute('x1', xStr);
+        sweepLineRef.current.setAttribute('x2', xStr);
+      }
+      raf = requestAnimationFrame(tick);
+    };
+    const onVisibilityChange = () => {
+      if (document.hidden) {
+        if (raf) {
+          cancelAnimationFrame(raf);
+          raf = 0;
+        }
+      } else if (!raf) {
+        last = performance.now();
+        raf = requestAnimationFrame(tick);
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    if (!document.hidden) {
+      raf = requestAnimationFrame(tick);
+    }
+    return () => {
+      if (raf) cancelAnimationFrame(raf);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
+  }, [playing, nTotal, windowDurationSec, labelW, plotW]);
 
   const pxPerUv = 17 / gainUv;
   const cal50UvH = Math.min(34, Math.max(9, 50 * pxPerUv));
@@ -860,11 +891,8 @@ function MobileClinicalWaveform({
   const activeIdx = useMemo(() => {
     const { startIdx, endIdx } = visibleRange;
     if (scrubIdx !== null) return Math.max(startIdx, Math.min(endIdx, scrubIdx));
-    if (playing && endIdx > startIdx) {
-      return Math.min(endIdx, startIdx + Math.floor(sweep * (endIdx - startIdx)));
-    }
     return null;
-  }, [scrubIdx, playing, sweep, visibleRange]);
+  }, [scrubIdx, visibleRange]);
 
   const updateScrub = (clientX: number) => {
     if (!internalSvgRef.current || nTotal < 2) return;
@@ -1385,11 +1413,12 @@ function MobileClinicalWaveform({
           );
         })()}
 
-        {cursorX !== null && (
+        {(cursorX !== null || playing) && (
           <line
-            x1={cursorX}
+            ref={sweepLineRef}
+            x1={cursorX ?? labelW + sweepRef.current * plotW}
             y1={topPad}
-            x2={cursorX}
+            x2={cursorX ?? labelW + sweepRef.current * plotW}
             y2={height - bottomPad}
             stroke="#15803D"
             strokeWidth="1.1"
@@ -2696,6 +2725,7 @@ export function EegPage() {
     queryFn: () => devicesApi.list(),
     enabled: subTab === 'device',
     refetchInterval: subTab === 'device' ? 6000 : false,
+    refetchIntervalInBackground: false,
   });
 
   const savedQuery = useQuery({
@@ -2790,6 +2820,7 @@ export function EegPage() {
     queryFn: () => devicesApi.getTelemetry(primaryDevice!.id),
     enabled: subTab === 'device' && Boolean(primaryDevice?.id) && (deviceWaveVisible || demoStreaming),
     refetchInterval: subTab === 'device' && demoStreaming ? 4500 : false,
+    refetchIntervalInBackground: false,
   });
 
   const deviceWaveform = useMemo(

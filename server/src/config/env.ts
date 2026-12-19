@@ -7,6 +7,10 @@ if (existsSync('.env')) {
   process.loadEnvFile('.env');
 }
 
+const DEFAULT_NODERED_INGEST_SECRET = 'neurolink-nodered-dev-secret';
+const DEFAULT_LEDGER_HMAC_SECRET = 'neurolink-dev-ledger-hmac-secret-change-in-prod-32b';
+const DEFAULT_PAYMENT_WEBHOOK_SECRET = 'neurolink-dev-webhook-hmac-secret-change-in-prod';
+
 const envSchema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
   PORT: z.coerce.number().int().positive().default(4000),
@@ -28,15 +32,12 @@ const envSchema = z.object({
   MAX_UPLOAD_MB: z.coerce.number().positive().max(20).default(5),
   QEEG_SERVICE_URL: z.string().default('http://127.0.0.1:8001'),
   NODERED_URL: z.string().default('http://127.0.0.1:1880'),
-  NODERED_INGEST_SECRET: z.string().min(8).default('neurolink-nodered-dev-secret'),
-  LEDGER_HMAC_SECRET: z
-    .string()
-    .min(16)
-    .default('neurolink-dev-ledger-hmac-secret-change-in-prod-32b'),
-  PAYMENT_WEBHOOK_SECRET: z
-    .string()
-    .min(16)
-    .default('neurolink-dev-webhook-hmac-secret-change-in-prod'),
+  NODERED_INGEST_SECRET: z.string().min(8).default(DEFAULT_NODERED_INGEST_SECRET),
+  LEDGER_HMAC_SECRET: z.string().min(16).default(DEFAULT_LEDGER_HMAC_SECRET),
+  PAYMENT_WEBHOOK_SECRET: z.string().min(16).default(DEFAULT_PAYMENT_WEBHOOK_SECRET),
+  ENABLE_SANDBOX_PAYMENTS: z
+    .preprocess((value) => value === true || value === 'true', z.boolean())
+    .default(false),
   VIETQR_BANK_BIN: z.string().default('970422'),
   VIETQR_BANK_NAME: z.string().default('MB Bank'),
   VIETQR_ACCOUNT_NO: z.string().default('0888999777'),
@@ -52,7 +53,25 @@ function loadEnv(): Env {
     const issues = parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; ');
     throw new Error(`Invalid environment configuration: ${issues}`);
   }
-  return parsed.data;
+  const data = parsed.data;
+  if (data.NODE_ENV === 'production') {
+    const insecureSecrets: string[] = [];
+    if (data.LEDGER_HMAC_SECRET === DEFAULT_LEDGER_HMAC_SECRET) {
+      insecureSecrets.push('LEDGER_HMAC_SECRET');
+    }
+    if (data.PAYMENT_WEBHOOK_SECRET === DEFAULT_PAYMENT_WEBHOOK_SECRET) {
+      insecureSecrets.push('PAYMENT_WEBHOOK_SECRET');
+    }
+    if (data.NODERED_INGEST_SECRET === DEFAULT_NODERED_INGEST_SECRET) {
+      insecureSecrets.push('NODERED_INGEST_SECRET');
+    }
+    if (insecureSecrets.length > 0) {
+      throw new Error(
+        `Insecure default secret(s) detected in production: ${insecureSecrets.join(', ')}. Configure real production secrets before starting the server.`,
+      );
+    }
+  }
+  return data;
 }
 
 export const env = loadEnv();

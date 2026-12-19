@@ -166,67 +166,75 @@ function DossierCard({
         </div>
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">
-          {tierMeta && (
+          <div className="flex flex-wrap items-center gap-1.5">
+            {tierMeta && (
+              <span
+                title={tierMeta.description}
+                className={`inline-flex items-center rounded-md border px-2 py-0.5 text-[11px] font-medium select-none ${tierMeta.className}`}
+              >
+                {tierMeta.label}
+              </span>
+            )}
             <span
-              title={tierMeta.description}
-              className={`rounded-md border px-2 py-0.5 text-[11px] font-semibold cursor-help ${tierMeta.className}`}
+              className={`inline-flex items-center rounded-md border px-2 py-0.5 text-[11px] font-medium select-none ${statusMeta.className}`}
             >
-              {tierMeta.label}
+              {statusMeta.label}
             </span>
-          )}
-          <span
-            className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${statusMeta.className}`}
-          >
-            {statusMeta.label}
-          </span>
+          </div>
 
-          {isSelfRequest ? (
-            <span
-              title="Bạn không thể tự phê duyệt hồ sơ của chính mình"
-              className="inline-flex items-center gap-1 rounded-md border border-amber-200 bg-amber-50 px-2 py-1 text-[11px] font-medium text-amber-800"
+          <div className="flex flex-wrap items-center gap-1.5 sm:border-l sm:border-slate-200 sm:pl-2.5">
+            {isSelfRequest ? (
+              <span
+                title="Bạn không thể tự phê duyệt hồ sơ của chính mình"
+                className="inline-flex items-center gap-1 rounded-md border border-amber-200 bg-amber-50 px-2 py-1 text-[11px] font-medium text-amber-800 select-none"
+              >
+                <Lock className="size-3" /> Hồ sơ của bạn
+              </span>
+            ) : (
+              <>
+                {req.status === 'PENDING_REVIEW' && (
+                  <Button
+                    variant="outline"
+                    size="xs"
+                    className="shadow-2xs font-semibold border-slate-300"
+                    loading={isPending}
+                    onClick={() => onDecision(req.id, 'CLAIM', rationale || 'Tiếp nhận thẩm định hồ sơ')}
+                    icon={<ClipboardCheck className="size-3 text-blue-600" aria-hidden />}
+                  >
+                    Tiếp nhận
+                  </Button>
+                )}
+                {(req.status === 'PENDING_REVIEW' || req.status === 'IN_REVIEW') && (
+                  <Button
+                    variant="primary"
+                    size="xs"
+                    className="shadow-xs"
+                    loading={isPending}
+                    onClick={() =>
+                      onDecision(
+                        req.id,
+                        'APPROVE',
+                        rationale || 'Đã đối chiếu tài liệu minh chứng hợp lệ',
+                      )
+                    }
+                    icon={<Check className="size-3" aria-hidden />}
+                  >
+                    Phê duyệt
+                  </Button>
+                )}
+              </>
+            )}
+
+            <Button
+              type="button"
+              variant="ghost"
+              size="xs"
+              onClick={() => setExpanded((v) => !v)}
+              icon={expanded ? <ChevronUp className="size-3.5" /> : <ChevronDown className="size-3.5" />}
             >
-              <Lock className="size-3" /> Hồ sơ của bạn
-            </span>
-          ) : (
-            <>
-              {req.status === 'PENDING_REVIEW' && (
-                <Button
-                  variant="outline"
-                  size="xs"
-                  loading={isPending}
-                  onClick={() => onDecision(req.id, 'CLAIM', rationale || 'Tiếp nhận thẩm định hồ sơ')}
-                >
-                  Tiếp nhận
-                </Button>
-              )}
-              {(req.status === 'PENDING_REVIEW' || req.status === 'IN_REVIEW') && (
-                <Button
-                  size="xs"
-                  loading={isPending}
-                  onClick={() =>
-                    onDecision(
-                      req.id,
-                      'APPROVE',
-                      rationale || 'Đã đối chiếu tài liệu minh chứng hợp lệ',
-                    )
-                  }
-                  icon={<Check className="size-3" />}
-                >
-                  Phê duyệt
-                </Button>
-              )}
-            </>
-          )}
-
-          <Button
-            type="button"
-            variant="ghost"
-            size="xs"
-            onClick={() => setExpanded((v) => !v)}
-            icon={expanded ? <ChevronUp className="size-3.5" /> : <ChevronDown className="size-3.5" />}
-          >
-            {expanded ? 'Thu gọn' : 'Xem chi tiết'}
-          </Button>
+              {expanded ? 'Thu gọn' : 'Xem chi tiết'}
+            </Button>
+          </div>
         </div>
       </div>
 
@@ -902,75 +910,81 @@ export function AdminPage() {
       )}
 
       {/* Main Navigation Tabs */}
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200">
-        <div className="flex flex-wrap">
+      <div className="flex flex-wrap lg:flex-nowrap items-center justify-between gap-2 border-b border-slate-200">
+        <div className="flex items-center overflow-x-auto no-scrollbar min-w-0">
           <button
             type="button"
             onClick={() => setActiveTab('verifications')}
-            className={`flex items-center gap-1.5 border-b-2 px-3.5 py-2.5 text-xs sm:text-sm font-semibold transition-colors ${
+            className={`flex items-center gap-1.5 border-b-2 px-2.5 lg:px-3 py-2.5 text-xs font-semibold whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
               activeTab === 'verifications'
                 ? 'border-brand-600 text-brand-700'
                 : 'border-transparent text-slate-500 hover:text-slate-700'
             }`}
           >
-            <ShieldCheck className="size-4" /> Thẩm định Bác sĩ/ORCID ({requests.length})
+            <ShieldCheck className="size-3.5 shrink-0" aria-hidden />
+            <span>Thẩm định ({requests.length})</span>
           </button>
 
           <button
             type="button"
             onClick={() => setActiveTab('contributions')}
-            className={`flex items-center gap-1.5 border-b-2 px-3.5 py-2.5 text-xs sm:text-sm font-semibold transition-colors ${
+            className={`flex items-center gap-1.5 border-b-2 px-2.5 lg:px-3 py-2.5 text-xs font-semibold whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
               activeTab === 'contributions'
                 ? 'border-brand-600 text-brand-700'
                 : 'border-transparent text-slate-500 hover:text-slate-700'
             }`}
           >
-            <Award className="size-4 text-brand-600" /> Xét duyệt Đóng góp ({contributions.length})
+            <Award className="size-3.5 text-brand-600 shrink-0" aria-hidden />
+            <span>Đóng góp ({contributions.length})</span>
           </button>
 
           <button
             type="button"
             onClick={() => setActiveTab('rewards')}
-            className={`flex items-center gap-1.5 border-b-2 px-3.5 py-2.5 text-xs sm:text-sm font-semibold transition-colors ${
+            className={`flex items-center gap-1.5 border-b-2 px-2.5 lg:px-3 py-2.5 text-xs font-semibold whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
               activeTab === 'rewards'
                 ? 'border-brand-600 text-brand-700'
                 : 'border-transparent text-slate-500 hover:text-slate-700'
             }`}
           >
-            <Gift className="size-4 text-purple-600" /> Phần thưởng & Đổi quà ({redemptions.length})
+            <Gift className="size-3.5 text-purple-600 shrink-0" aria-hidden />
+            <span>Đổi quà ({redemptions.length})</span>
           </button>
 
           <button
             type="button"
             onClick={() => setActiveTab('wallets')}
-            className={`flex items-center gap-1.5 border-b-2 px-3.5 py-2.5 text-xs sm:text-sm font-semibold transition-colors ${
+            className={`flex items-center gap-1.5 border-b-2 px-2.5 lg:px-3 py-2.5 text-xs font-semibold whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
               activeTab === 'wallets'
                 ? 'border-brand-600 text-brand-700'
                 : 'border-transparent text-slate-500 hover:text-slate-700'
             }`}
           >
-            <Coins className="size-4 text-amber-600" /> Quản lý Ví Credit
+            <Coins className="size-3.5 text-amber-600 shrink-0" aria-hidden />
+            <span>Ví Credit</span>
           </button>
 
           <button
             type="button"
             onClick={() => setActiveTab('reports')}
-            className={`flex items-center gap-1.5 border-b-2 px-3.5 py-2.5 text-xs sm:text-sm font-semibold transition-colors ${
+            className={`flex items-center gap-1.5 border-b-2 px-2.5 lg:px-3 py-2.5 text-xs font-semibold whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
               activeTab === 'reports'
                 ? 'border-brand-600 text-brand-700'
                 : 'border-transparent text-slate-500 hover:text-slate-700'
             }`}
           >
-            <AlertTriangle className="size-4" /> Báo cáo vi phạm ({reports.length})
+            <AlertTriangle className="size-3.5 shrink-0" aria-hidden />
+            <span>Báo cáo ({reports.length})</span>
           </button>
         </div>
 
         {activeTab === 'verifications' && (
-          <div className="pb-2">
+          <div className="pb-2 shrink-0">
             <select
+              aria-label="Lọc theo trạng thái hồ sơ"
               value={statusFilter}
               onChange={(e) => setStatusFilter(e.target.value)}
-              className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 focus:border-brand-500 focus:outline-none"
+              className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 focus:border-brand-500 focus:outline-none"
             >
               {STATUS_FILTER_OPTIONS.map((opt) => (
                 <option key={opt.value} value={opt.value}>
@@ -982,11 +996,12 @@ export function AdminPage() {
         )}
 
         {activeTab === 'contributions' && (
-          <div className="pb-2">
+          <div className="pb-2 shrink-0">
             <select
+              aria-label="Lọc theo trạng thái bài đóng góp"
               value={contribStatusFilter}
               onChange={(e) => setContribStatusFilter(e.target.value)}
-              className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 focus:border-brand-500 focus:outline-none"
+              className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 focus:border-brand-500 focus:outline-none"
             >
               <option value="">Tất cả trạng thái</option>
               <option value="SUBMITTED">Chờ duyệt (SUBMITTED)</option>

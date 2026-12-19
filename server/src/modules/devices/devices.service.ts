@@ -39,9 +39,48 @@ export const DEFAULT_8CH_NAMES = ['F3', 'F4', 'C3', 'C4', 'O1', 'O2', 'T3', 'T4'
 const ALERT_DEBOUNCE_WINDOW_MS = 30_000;
 const WAVEFORM_SSE_THROTTLE_MS = 50;
 const SAMPLES_DB_TOUCH_INTERVAL_MS = 1_500;
+const MAX_DEVICE_TRACKING_MAP_KEYS = 500;
+const TELEMETRY_PRUNE_INTERVAL = 50;
+const MAX_TELEMETRY_LOGS_PER_DEVICE = 500;
 
 const lastWaveformEmitMsByDevice = new Map<string, number>();
 const lastSamplesDbTouchMsByDevice = new Map<string, number>();
+const telemetryWriteCountByDevice = new Map<string, number>();
+
+function setBoundedMapValue<K, V>(
+  map: Map<K, V>,
+  key: K,
+  value: V,
+  maxSize = MAX_DEVICE_TRACKING_MAP_KEYS,
+): void {
+  if (map.has(key)) {
+    map.delete(key);
+  }
+  map.set(key, value);
+  while (map.size > maxSize) {
+    const oldestKey = map.keys().next().value;
+    if (oldestKey === undefined) break;
+    map.delete(oldestKey);
+  }
+}
+
+async function pruneDeviceTelemetryLogs(deviceId: string): Promise<void> {
+  const rows = await prisma.deviceTelemetryLog.findMany({
+    where: { deviceId },
+    orderBy: [{ recordedAt: 'desc' }, { id: 'desc' }],
+    take: MAX_TELEMETRY_LOGS_PER_DEVICE + 1,
+    select: { id: true },
+  });
+  if (rows.length <= MAX_TELEMETRY_LOGS_PER_DEVICE) return;
+
+  const keepIds = rows.slice(0, MAX_TELEMETRY_LOGS_PER_DEVICE).map((r) => r.id);
+  await prisma.deviceTelemetryLog.deleteMany({
+    where: {
+      deviceId,
+      id: { notIn: keepIds },
+    },
+  });
+}
 
 export interface SerializedHardwareDevice {
   id: string;
@@ -415,6 +454,12 @@ export async function ingestTelemetry(params: {
   ]);
 
   const serialized = serializeDevice(updatedDevice);
+  const nextTelemetryCount = (telemetryWriteCountByDevice.get(device.id) ?? 0) + 1;
+  setBoundedMapValue(telemetryWriteCountByDevice, device.id, nextTelemetryCount);
+  if (nextTelemetryCount % TELEMETRY_PRUNE_INTERVAL === 0) {
+    void pruneDeviceTelemetryLogs(device.id).catch(() => {});
+  }
+
   realtimeBus.emitToUser(updatedDevice.ownerId, 'device:telemetry', {
     device: serialized,
     log,
@@ -497,7 +542,7 @@ export async function ingestSamples(params: {
     !device.lastSeenAt ||
     nowMs - lastTouch >= SAMPLES_DB_TOUCH_INTERVAL_MS
   ) {
-    lastSamplesDbTouchMsByDevice.set(device.id, nowMs);
+    setBoundedMapValue(lastSamplesDbTouchMsByDevice, device.id, nowMs);
     await prisma.hardwareDevice.update({
       where: { id: device.id },
       data: {
@@ -512,7 +557,7 @@ export async function ingestSamples(params: {
 
   const lastEmit = lastWaveformEmitMsByDevice.get(device.id) ?? 0;
   if (params.forceEmit || nowMs - lastEmit >= WAVEFORM_SSE_THROTTLE_MS) {
-    lastWaveformEmitMsByDevice.set(device.id, nowMs);
+    setBoundedMapValue(lastWaveformEmitMsByDevice, device.id, nowMs);
     const channels =
       params.channels && params.channels.length >= 2 ? params.channels : [...DEFAULT_8CH_NAMES];
 
@@ -784,6 +829,7 @@ export async function deleteDevice(userId: string, role: Role, deviceId: string)
   clearBufferedSamples(device.deviceCode);
   lastWaveformEmitMsByDevice.delete(device.id);
   lastSamplesDbTouchMsByDevice.delete(device.id);
+  telemetryWriteCountByDevice.delete(device.id);
 }
 
 export async function getDeviceTelemetry(

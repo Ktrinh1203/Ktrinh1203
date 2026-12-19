@@ -1,3 +1,6 @@
+import { randomUUID } from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
 import { prisma } from '../../lib/prisma.js';
 import { notFound } from '../../lib/errors.js';
 import { assertVerifiedProfessional } from '../contributions/contributions.service.js';
@@ -35,8 +38,60 @@ export interface CommunityItemDto {
   leadInstitution: string;
 }
 
+interface SerializedCommunityRecord
+  extends Omit<CommunityRecord, 'memberUsernames' | 'memberUserIds'> {
+  memberUsernames: string[];
+  memberUserIds: string[];
+}
+
+const STORAGE_STATE_DIR = fs.existsSync(path.resolve('server/src'))
+  ? path.resolve('server/storage/state')
+  : path.resolve('storage/state');
+const COMMUNITIES_STATE_FILE = path.join(STORAGE_STATE_DIR, 'communities.json');
+
 const communityStore = new Map<string, CommunityRecord>();
 let defaultsSeeded = false;
+
+function isPersistenceEnabled(): boolean {
+  return process.env.NODE_ENV !== 'test';
+}
+
+function serializeCommunityRecord(rec: CommunityRecord): SerializedCommunityRecord {
+  return {
+    ...rec,
+    memberUsernames: Array.from(rec.memberUsernames),
+    memberUserIds: Array.from(rec.memberUserIds),
+  };
+}
+
+function deserializeCommunityRecord(raw: SerializedCommunityRecord): CommunityRecord {
+  return {
+    ...raw,
+    memberUsernames: new Set(Array.isArray(raw.memberUsernames) ? raw.memberUsernames : []),
+    memberUserIds: new Set(Array.isArray(raw.memberUserIds) ? raw.memberUserIds : []),
+  };
+}
+
+function persistCommunityStore(): void {
+  if (!isPersistenceEnabled()) return;
+  const tempFile = `${COMMUNITIES_STATE_FILE}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`;
+  try {
+    fs.mkdirSync(path.dirname(COMMUNITIES_STATE_FILE), { recursive: true });
+    const payload = JSON.stringify(
+      Array.from(communityStore.values()).map(serializeCommunityRecord),
+      null,
+      2,
+    );
+    fs.writeFileSync(tempFile, payload, 'utf8');
+    fs.renameSync(tempFile, COMMUNITIES_STATE_FILE);
+  } catch {
+    try {
+      if (fs.existsSync(tempFile)) fs.unlinkSync(tempFile);
+    } catch {
+      // Ignore temp cleanup failure
+    }
+  }
+}
 
 function buildDefaultCommunities(): CommunityRecord[] {
   return [
@@ -140,18 +195,44 @@ function buildDefaultCommunities(): CommunityRecord[] {
 }
 
 function ensureDefaultsSeeded() {
-  if (!defaultsSeeded) {
+  if (defaultsSeeded) return;
+  let loadedFromDisk = false;
+  if (isPersistenceEnabled() && fs.existsSync(COMMUNITIES_STATE_FILE)) {
+    try {
+      const raw = fs.readFileSync(COMMUNITIES_STATE_FILE, 'utf8');
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        for (const item of parsed as SerializedCommunityRecord[]) {
+          if (item && typeof item.id === 'string') {
+            communityStore.set(item.id, deserializeCommunityRecord(item));
+          }
+        }
+        loadedFromDisk = communityStore.size > 0;
+      }
+    } catch {
+      communityStore.clear();
+    }
+  }
+  if (!loadedFromDisk) {
     for (const c of buildDefaultCommunities()) {
       communityStore.set(c.id, c);
     }
-    defaultsSeeded = true;
+    persistCommunityStore();
   }
+  defaultsSeeded = true;
+}
+
+if (isPersistenceEnabled()) {
+  ensureDefaultsSeeded();
 }
 
 export function resetCommunityStore() {
   communityStore.clear();
-  defaultsSeeded = false;
-  ensureDefaultsSeeded();
+  for (const c of buildDefaultCommunities()) {
+    communityStore.set(c.id, c);
+  }
+  defaultsSeeded = true;
+  persistCommunityStore();
 }
 
 function isUserMember(rec: CommunityRecord, user: { id: string; username: string }): boolean {
@@ -233,6 +314,7 @@ export async function joinCommunity(
 
   rec.memberUsernames.add(user.username.toLowerCase());
   rec.memberUserIds.delete(user.id);
+  persistCommunityStore();
 
   return toDto(rec, user);
 }
@@ -253,6 +335,7 @@ export async function leaveCommunity(
 
   rec.memberUsernames.delete(user.username.toLowerCase());
   rec.memberUserIds.delete(user.id);
+  persistCommunityStore();
 
   return toDto(rec, user);
 }

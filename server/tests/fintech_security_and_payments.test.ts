@@ -434,7 +434,7 @@ describe('Adversarial FinTech Ledger, VietQR Payments & Cybersecurity Hardening 
 
     // Packages metadata includes TTL, reminder window, sandbox flag, and serverNow
     const pkgRes = await buyer.get('/api/payments/packages').expect(200);
-    expect(pkgRes.body.orderTtlSeconds).toBe(600);
+    expect(pkgRes.body.orderTtlSeconds).toBe(180);
     expect(pkgRes.body.reminderWindowSeconds).toBe(60);
     expect(pkgRes.body.sandboxEnabled).toBe(true);
     expect(Number.isNaN(Date.parse(pkgRes.body.serverNow))).toBe(false);
@@ -450,14 +450,14 @@ describe('Adversarial FinTech Ledger, VietQR Payments & Cybersecurity Hardening 
     // Create order #1
     const res1 = await buyer.post('/api/payments/topup-orders', { packageId: 'pkg_50k' }).expect(201);
     const order1 = res1.body.order;
-    expect(res1.body.orderTtlSeconds).toBe(600);
+    expect(res1.body.orderTtlSeconds).toBe(180);
     expect(res1.body.reminderWindowSeconds).toBe(60);
     expect(Number.isNaN(Date.parse(res1.body.serverNow))).toBe(false);
 
-    // Verify TTL is ~600s (within reasonable clock skew)
+    // Verify TTL is ~180s (within reasonable clock skew)
     const ttlDeltaMs = new Date(order1.expiresAt).getTime() - new Date(res1.body.serverNow).getTime();
-    expect(ttlDeltaMs).toBeGreaterThanOrEqual(595_000);
-    expect(ttlDeltaMs).toBeLessThanOrEqual(605_000);
+    expect(ttlDeltaMs).toBeGreaterThanOrEqual(175_000);
+    expect(ttlDeltaMs).toBeLessThanOrEqual(185_000);
 
     // Create order #2 -> automatically cancels order #1 so only 1 PENDING QR exists
     const res2 = await buyer.post('/api/payments/topup-orders', { packageId: 'pkg_100k' }).expect(201);

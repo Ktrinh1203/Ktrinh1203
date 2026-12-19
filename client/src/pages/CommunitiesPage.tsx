@@ -207,6 +207,7 @@ export function CommunitiesPage() {
             <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 size-4 text-[#6E6D68]" aria-hidden />
             <input
               type="text"
+              aria-label="Tìm kiếm cộng đồng"
               placeholder="Tìm cộng đồng..."
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}

@@ -69,7 +69,7 @@ const FALLBACK_PACKAGES: TopupPackageItem[] = [
   { id: 'pkg_500k', label: '500.000đ', amountVnd: 500_000, credits: 575, bonusCredits: 75 },
 ];
 
-const DEFAULT_ORDER_TTL_SECONDS = 600;
+const DEFAULT_ORDER_TTL_SECONDS = 180;
 const DEFAULT_REMINDER_WINDOW_SECONDS = 60;
 
 function getRemainingSeconds(expiresAt: string | undefined, effectiveNowMs: number): number {

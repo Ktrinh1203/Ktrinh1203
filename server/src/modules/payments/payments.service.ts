@@ -38,7 +38,7 @@ export const TOPUP_PACKAGES: readonly TopupPackage[] = [
 ] as const;
 
 const ORDER_CODE_ALPHABET = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ';
-const DEFAULT_ORDER_TTL_SECONDS = 600;
+const DEFAULT_ORDER_TTL_SECONDS = 180;
 const MIN_ORDER_TTL_SECONDS = 60;
 export const PAYMENT_REMINDER_WINDOW_SECONDS = 60;
 
@@ -56,14 +56,11 @@ export function getOrderTtlSeconds(): number {
 
 export const ORDER_TTL_MS = getOrderTtlSeconds() * 1000;
 
-export function isSandboxTopupEnabled(userRole?: string): boolean {
+export function isSandboxTopupEnabled(_userRole?: string): boolean {
   if (env.NODE_ENV !== 'production') {
     return true;
   }
-  if (process.env.ENABLE_SANDBOX_PAYMENTS === 'true') {
-    return true;
-  }
-  return userRole === 'ADMIN';
+  return env.ENABLE_SANDBOX_PAYMENTS === true || process.env.ENABLE_SANDBOX_PAYMENTS === 'true';
 }
 
 function generateOrderCode(): string {
@@ -578,7 +575,7 @@ export async function simulateOrderPaid(
   orderCodeParam: string,
 ) {
   if (!isSandboxTopupEnabled(actorRole)) {
-    throw forbidden('Chức năng giả lập thanh toán chỉ khả dụng trong môi trường Sandbox/Dev hoặc cho Quản trị viên.');
+    throw forbidden('Chức năng giả lập thanh toán chỉ khả dụng trong môi trường Sandbox/Dev hoặc khi bật ENABLE_SANDBOX_PAYMENTS.');
   }
 
   const orderCode = orderCodeParam.trim().toUpperCase();

@@ -1280,6 +1280,7 @@ function openClinicalEegReportWindow(params: {
 // ---------------------------------------------------------------------------
 
 const ANALYZE_CASE_SETTLE_TTL_MS = 800;
+const MAX_INFLIGHT_CACHE_ENTRIES = 12;
 const analyzeCaseInFlightCache = new Map<
   string,
   { promise: Promise<QeegAnalysisResponse>; settledAt: number | null }
@@ -1325,6 +1326,11 @@ function analyzeCaseDeduplicated(payload: {
   );
 
   entry.promise = promise;
+  while (analyzeCaseInFlightCache.size >= MAX_INFLIGHT_CACHE_ENTRIES) {
+    const oldestKey = analyzeCaseInFlightCache.keys().next().value;
+    if (oldestKey === undefined) break;
+    analyzeCaseInFlightCache.delete(oldestKey);
+  }
   analyzeCaseInFlightCache.set(key, entry);
   return promise;
 }
@@ -3839,19 +3845,16 @@ export function QeegStudioPanel({
           )}
 
           {/* ================================================================= */}
-          {/* KHU VỰC 2: Sóng điện não (EEG Waveform — Always Mounted)          */}
+          {/* KHU VỰC 2: Sóng điện não (EEG Waveform — Lazy Mounted on Active Tab) */}
           {/* ================================================================= */}
-          <section
-            id="sec-waveform"
-            ref={waveformContainerRef}
-            role="tabpanel"
-            aria-labelledby="tab-waveform"
-            aria-hidden={!viewAllSections && activeSection !== 'waveform'}
-            className={cn(
-              'scroll-mt-14 space-y-2.5',
-              viewAllSections || activeSection === 'waveform' ? 'block' : 'hidden',
-            )}
-          >
+          {(viewAllSections || activeSection === 'waveform') && (
+            <section
+              id="sec-waveform"
+              ref={waveformContainerRef}
+              role="tabpanel"
+              aria-labelledby="tab-waveform"
+              className="scroll-mt-14 space-y-2.5"
+            >
             <div className="flex flex-wrap items-center justify-between gap-2 px-0.5">
               <div className="flex flex-wrap items-center gap-2">
                 <h2 className="text-sm font-bold text-[#141413]">
@@ -3972,7 +3975,8 @@ export function QeegStudioPanel({
                 </div>
               </form>
             )}
-          </section>
+            </section>
+          )}
 
           {/* ================================================================= */}
           {/* KHU VỰC 3: Phân tích QEEG (Primary Overview + Collapsible Adv.)   */}

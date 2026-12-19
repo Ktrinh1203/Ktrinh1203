@@ -96,6 +96,7 @@ export function MobileShell() {
     queryFn: () => notificationsApi.getAll(20),
     enabled: Boolean(user),
     refetchInterval: 20000,
+    refetchIntervalInBackground: false,
   });
 
   const { data: convData } = useQuery({
@@ -103,6 +104,7 @@ export function MobileShell() {
     queryFn: () => messagesApi.getConversations(),
     enabled: Boolean(user),
     refetchInterval: 15000,
+    refetchIntervalInBackground: false,
   });
 
   const { data: walletData } = useQuery({
@@ -116,6 +118,7 @@ export function MobileShell() {
     queryFn: () => consultationsApi.list({ scope: 'queue' }),
     enabled: Boolean(user && isProfessional),
     refetchInterval: 30000,
+    refetchIntervalInBackground: false,
   });
 
   const unreadNotifs = notifData?.unreadCount ?? 0;
@@ -188,10 +191,10 @@ export function MobileShell() {
       cancelIdleCallback?: (id: number) => void;
     };
     if (typeof win.requestIdleCallback === 'function') {
-      const id = win.requestIdleCallback(() => preloadDockRoutes(paths), { timeout: 900 });
+      const id = win.requestIdleCallback(() => preloadDockRoutes(paths), { timeout: 200 });
       return () => win.cancelIdleCallback?.(id);
     }
-    const timer = window.setTimeout(() => preloadDockRoutes(paths), 350);
+    const timer = window.setTimeout(() => preloadDockRoutes(paths), 120);
     return () => window.clearTimeout(timer);
   }, [user, tabRoutesKey]);
 

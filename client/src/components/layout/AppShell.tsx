@@ -238,15 +238,17 @@ function UserMenu({ inverted = false }: { inverted?: boolean }) {
               <span>Trang cá nhân</span>
             </Link>
 
-            <Link
-              role="menuitem"
-              to="/rewards"
-              className={item}
-              onClick={() => setOpen(false)}
-            >
-              <Gift className="size-4 text-[#6B7280] group-hover:text-[#16A34A]" />
-              <span>Ví Credit</span>
-            </Link>
+            {user.role !== 'ADMIN' && (
+              <Link
+                role="menuitem"
+                to="/rewards"
+                className={item}
+                onClick={() => setOpen(false)}
+              >
+                <Gift className="size-4 text-[#6B7280] group-hover:text-[#16A34A]" />
+                <span>Ví Credit</span>
+              </Link>
+            )}
 
             <Link
               role="menuitem"
@@ -322,10 +324,12 @@ function AppShellContent() {
   const rejectedProfile = user?.professionalProfiles?.find((p) => p.verificationStatus === 'REJECTED');
   const pendingProfile = user?.professionalProfiles?.find((p) => p.verificationStatus === 'PENDING');
 
+  const isAdminUser = user?.role === 'ADMIN';
+
   const { data: walletData } = useQuery({
     queryKey: ['my-wallet'],
     queryFn: () => rewardsApi.getWallet(),
-    enabled: Boolean(user),
+    enabled: Boolean(user && !isAdminUser),
   });
 
   const { data: notifData } = useQuery({
@@ -354,25 +358,34 @@ function AppShellContent() {
   };
 
   // Left Architectural Navigation Rail items
-  const sidebarItems: NavItem[] = isProfessional
+  const sidebarItems: NavItem[] = isAdminUser
     ? [
-        { to: '/dashboard', label: 'Tổng quan', icon: LayoutDashboard },
-        { to: '/eeg-hub?view=workspace', label: 'Trạm qEEG', icon: Activity },
-        { to: '/consultations?tab=queue', label: 'Ca chờ đọc', icon: Stethoscope },
+        { to: '/admin', label: 'Quản trị', icon: Shield },
         { to: '/feed', label: 'Bảng tin', icon: Home },
-        { to: '/contributions', label: 'Nghiên cứu', icon: Award },
-        { to: '/messages', label: 'Tin nhắn', icon: MessageCircle, badge: unreadConvs },
-        { to: '/rewards', label: 'Ví thù lao', icon: Gift },
-      ]
-    : [
-        { to: '/feed', label: 'Bảng tin', icon: Home },
-        { to: '/eeg-hub', label: 'Đo sóng não', icon: Activity },
-        { to: '/consultations', label: 'Hỏi bác sĩ', icon: Stethoscope },
-        { to: '/my-health', label: 'Nhật ký', icon: Heart },
+        { to: '/consultations', label: 'Tư vấn', icon: Stethoscope },
         { to: '/communities', label: 'Cộng đồng', icon: Users },
         { to: '/messages', label: 'Tin nhắn', icon: MessageCircle, badge: unreadConvs },
-        { to: '/rewards', label: 'Credit', icon: Gift },
-      ];
+        { to: '/settings', label: 'Cài đặt', icon: Settings },
+      ]
+    : isProfessional
+      ? [
+          { to: '/dashboard', label: 'Tổng quan', icon: LayoutDashboard },
+          { to: '/eeg-hub?view=workspace', label: 'Trạm qEEG', icon: Activity },
+          { to: '/consultations?tab=queue', label: 'Ca chờ đọc', icon: Stethoscope },
+          { to: '/feed', label: 'Bảng tin', icon: Home },
+          { to: '/contributions', label: 'Nghiên cứu', icon: Award },
+          { to: '/messages', label: 'Tin nhắn', icon: MessageCircle, badge: unreadConvs },
+          { to: '/rewards', label: 'Ví thù lao', icon: Gift },
+        ]
+      : [
+          { to: '/feed', label: 'Bảng tin', icon: Home },
+          { to: '/eeg-hub', label: 'Đo sóng não', icon: Activity },
+          { to: '/consultations', label: 'Hỏi bác sĩ', icon: Stethoscope },
+          { to: '/my-health', label: 'Nhật ký', icon: Heart },
+          { to: '/communities', label: 'Cộng đồng', icon: Users },
+          { to: '/messages', label: 'Tin nhắn', icon: MessageCircle, badge: unreadConvs },
+          { to: '/rewards', label: 'Credit', icon: Gift },
+        ];
 
   // Mobile Bottom Nav items (5 monochrome tabs)
   const mobileNavItems: NavItem[] = isProfessional
@@ -440,7 +453,7 @@ function AppShellContent() {
               </div>
             </form>
 
-            {user && (
+            {user && user.role !== 'ADMIN' && (
               <Link
                 to="/rewards"
                 aria-label="Ví Credit"

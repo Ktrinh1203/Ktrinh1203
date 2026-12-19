@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
 import { prisma } from '../../lib/prisma.js';
 import { AppError, badRequest, forbidden, notFound } from '../../lib/errors.js';
 import { assertVerifiedProfessional } from '../contributions/contributions.service.js';
@@ -40,8 +42,46 @@ export interface EegDatasetRecord {
   accessHistory: EegAccessHistoryEntry[];
 }
 
+const MAX_ACCESS_HISTORY_ENTRIES = 100;
+const STORAGE_STATE_DIR = fs.existsSync(path.resolve('server/src'))
+  ? path.resolve('server/storage/state')
+  : path.resolve('storage/state');
+const EEG_STATE_FILE = path.join(STORAGE_STATE_DIR, 'eeg_datasets.json');
+
 const datasetStore = new Map<string, EegDatasetRecord>();
 let defaultsSeeded = false;
+
+function isPersistenceEnabled(): boolean {
+  return process.env.NODE_ENV !== 'test';
+}
+
+function capAccessHistory(dataset: EegDatasetRecord): void {
+  if (dataset.accessHistory.length > MAX_ACCESS_HISTORY_ENTRIES) {
+    dataset.accessHistory.length = MAX_ACCESS_HISTORY_ENTRIES;
+  }
+}
+
+function appendAccessHistory(dataset: EegDatasetRecord, entry: EegAccessHistoryEntry): void {
+  dataset.accessHistory.unshift(entry);
+  capAccessHistory(dataset);
+}
+
+function persistDatasetStore(): void {
+  if (!isPersistenceEnabled()) return;
+  const tempFile = `${EEG_STATE_FILE}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`;
+  try {
+    fs.mkdirSync(path.dirname(EEG_STATE_FILE), { recursive: true });
+    const payload = JSON.stringify(Array.from(datasetStore.values()), null, 2);
+    fs.writeFileSync(tempFile, payload, 'utf8');
+    fs.renameSync(tempFile, EEG_STATE_FILE);
+  } catch {
+    try {
+      if (fs.existsSync(tempFile)) fs.unlinkSync(tempFile);
+    } catch {
+      // Ignore temp cleanup failure
+    }
+  }
+}
 
 function buildDefaultDatasets(): EegDatasetRecord[] {
   return [
@@ -176,18 +216,49 @@ function buildDefaultDatasets(): EegDatasetRecord[] {
 }
 
 function ensureDefaultsSeeded() {
-  if (!defaultsSeeded) {
+  if (defaultsSeeded) return;
+  let loadedFromDisk = false;
+  if (isPersistenceEnabled() && fs.existsSync(EEG_STATE_FILE)) {
+    try {
+      const raw = fs.readFileSync(EEG_STATE_FILE, 'utf8');
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        for (const rec of parsed as EegDatasetRecord[]) {
+          if (rec && typeof rec.id === 'string') {
+            if (!Array.isArray(rec.consentedProfessionals)) rec.consentedProfessionals = [];
+            if (!Array.isArray(rec.accessHistory)) rec.accessHistory = [];
+            capAccessHistory(rec);
+            datasetStore.set(rec.id, rec);
+          }
+        }
+        loadedFromDisk = datasetStore.size > 0;
+      }
+    } catch {
+      datasetStore.clear();
+    }
+  }
+  if (!loadedFromDisk) {
     for (const rec of buildDefaultDatasets()) {
+      capAccessHistory(rec);
       datasetStore.set(rec.id, rec);
     }
-    defaultsSeeded = true;
+    persistDatasetStore();
   }
+  defaultsSeeded = true;
+}
+
+if (isPersistenceEnabled()) {
+  ensureDefaultsSeeded();
 }
 
 export function resetEegDatasetStore() {
   datasetStore.clear();
-  defaultsSeeded = false;
-  ensureDefaultsSeeded();
+  for (const rec of buildDefaultDatasets()) {
+    capAccessHistory(rec);
+    datasetStore.set(rec.id, rec);
+  }
+  defaultsSeeded = true;
+  persistDatasetStore();
 }
 
 function isDataOwner(dataset: EegDatasetRecord, user: { id: string; username: string }): boolean {
@@ -267,6 +338,7 @@ export async function createPersonalDataset(
   };
 
   datasetStore.set(id, record);
+  persistDatasetStore();
   return record;
 }
 
@@ -321,7 +393,7 @@ export async function getDatasetByIdWithConsentCheck(datasetId: string, userId: 
   }
 
   // Record access in immutable dataset history
-  dataset.accessHistory.unshift({
+  appendAccessHistory(dataset, {
     id: `hist-${randomUUID().slice(0, 8)}`,
     action: 'DATASET_ACCESSED',
     actorUsername: user.username,
@@ -329,6 +401,7 @@ export async function getDatasetByIdWithConsentCheck(datasetId: string, userId: 
     timestamp: new Date().toISOString(),
     note: `Chuyên gia @${user.username} đã truy cập xem đạo trình EEG theo uỷ quyền`,
   });
+  persistDatasetStore();
 
   return dataset;
 }
@@ -393,7 +466,7 @@ export async function grantDatasetConsent(
       grantedAt: new Date().toISOString(),
     });
 
-    dataset.accessHistory.unshift({
+    appendAccessHistory(dataset, {
       id: `hist-${randomUUID().slice(0, 8)}`,
       action: 'CONSENT_GRANTED',
       actorUsername: actor.username,
@@ -402,6 +475,7 @@ export async function grantDatasetConsent(
       timestamp: new Date().toISOString(),
       note: `Chủ sở hữu dữ liệu cấp quyền truy cập cho ${verifiedProfile.title} ${targetUser.displayName}`,
     });
+    persistDatasetStore();
   }
 
   return dataset;
@@ -445,7 +519,7 @@ export async function revokeDatasetConsent(
   );
 
   if (dataset.consentedProfessionals.length < beforeCount && removedTarget) {
-    dataset.accessHistory.unshift({
+    appendAccessHistory(dataset, {
       id: `hist-${randomUUID().slice(0, 8)}`,
       action: 'CONSENT_REVOKED',
       actorUsername: actor.username,
@@ -454,6 +528,7 @@ export async function revokeDatasetConsent(
       timestamp: new Date().toISOString(),
       note: `Chủ sở hữu dữ liệu đã thu hồi quyền truy cập của @${removedTarget.username}`,
     });
+    persistDatasetStore();
   }
 
   return dataset;

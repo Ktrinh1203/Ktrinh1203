@@ -23,7 +23,8 @@ export function MessagesPage() {
   const { data: convData, isLoading: loadingConvs } = useQuery({
     queryKey: ['conversations'],
     queryFn: () => messagesApi.getConversations(),
-    refetchInterval: 5000, // Poll every 5s for new messages
+    refetchInterval: 15_000, // Fallback poll every 15s (SSE pushes realtime updates)
+    refetchIntervalInBackground: false,
   });
 
   const conversations = convData?.conversations ?? [];
@@ -40,7 +41,8 @@ export function MessagesPage() {
     queryKey: ['messages', activeConvId],
     queryFn: () => messagesApi.getMessages(activeConvId!),
     enabled: Boolean(activeConvId),
-    refetchInterval: 3000, // Poll active chat every 3s
+    refetchInterval: 15_000, // Fallback poll every 15s (SSE pushes realtime updates)
+    refetchIntervalInBackground: false,
   });
 
   const messages = msgData?.items ?? [];
@@ -247,6 +249,7 @@ export function MessagesPage() {
                 <form onSubmit={handleSend} className="flex gap-2">
                   <input
                     type="text"
+                    aria-label="Nhập nội dung tin nhắn"
                     placeholder="Nhập nội dung trao đổi... (Nhấn Enter để gửi)"
                     value={messageText}
                     onChange={(e) => setMessageText(e.target.value)}

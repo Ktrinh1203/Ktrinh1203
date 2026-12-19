@@ -131,6 +131,14 @@ export function ProfessionalDashboardPage() {
   const openQueueCount = (queueData?.tickets ?? []).filter((t) => t.status === 'OPEN').length;
   const balance = wallet?.balance ?? 0;
   const verifiedProfile = user?.professionalProfiles?.find((p) => p.verificationStatus === 'VERIFIED');
+  const displayNameTrimmed = user?.displayName?.trim() ?? '';
+  const hasTitlePrefixInName = /^(BS\.?|PGS\.?|GS\.?|TS\.?|ThS\.?|CN\.?|KTV\.?|Dr\.?)\b/i.test(
+    displayNameTrimmed,
+  );
+  const formattedClinicianIdentity =
+    verifiedProfile?.title && !hasTitlePrefixInName
+      ? `${verifiedProfile.title} ${displayNameTrimmed}`
+      : displayNameTrimmed || verifiedProfile?.title || 'Chuyên gia Y tế & Nghiên cứu';
   const workspaceDatasets = eegWorkspaceData?.datasets ?? [];
   const liveCases = (publicationsData?.contributions ?? []).map((c, idx) => ({
     code: `PUB-${String(idx + 1).padStart(2, '0')}`,
@@ -164,7 +172,7 @@ export function ProfessionalDashboardPage() {
               Trung tâm Chuyên khoa & Nghiên cứu
             </h1>
             <p className="text-xs sm:text-sm text-emerald-100/90 max-w-3xl">
-              {verifiedProfile?.title || 'Chuyên gia Y tế & Nghiên cứu'} {user?.displayName} ·{' '}
+              <strong className="text-white">{formattedClinicianIdentity}</strong> ·{' '}
               {verifiedProfile?.institution || 'Hội đồng Chuyên môn NeuroLink'} ·{' '}
               <strong className="text-white">{verifiedProfile?.specialty || 'Thần kinh học & BCI'}</strong>
             </p>

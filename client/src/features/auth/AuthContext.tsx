@@ -1,8 +1,46 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import { setCsrfToken } from '../../api/client';
+import { ApiError, setCsrfToken } from '../../api/client';
 import { authApi } from '../../api/endpoints';
 import type { AuthResponse, SelfUser } from '../../api/types';
+
+const SESSION_HINT_KEY = 'nl_session_hint';
+
+function hasSessionHint(): boolean {
+  try {
+    return window.localStorage.getItem(SESSION_HINT_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function setSessionHint() {
+  try {
+    window.localStorage.setItem(SESSION_HINT_KEY, '1');
+  } catch {
+    // Ignore storage errors in restricted contexts
+  }
+}
+
+function clearSessionHint() {
+  try {
+    window.localStorage.removeItem(SESSION_HINT_KEY);
+  } catch {
+    // Ignore storage errors in restricted contexts
+  }
+}
+
+function isPublicGuestRoute(): boolean {
+  if (typeof window === 'undefined') return false;
+  const rawBase = import.meta.env.BASE_URL || '/';
+  const basePrefix = rawBase === '/' ? '' : rawBase.replace(/\/+$/, '');
+  let pathname = window.location.pathname;
+  if (basePrefix && pathname.startsWith(basePrefix)) {
+    pathname = pathname.slice(basePrefix.length) || '/';
+  }
+  const normalized = pathname.length > 1 ? pathname.replace(/\/+$/, '') : pathname;
+  return normalized === '/' || normalized === '/login' || normalized === '/register';
+}
 
 interface AuthContextValue {
   user: SelfUser | null;
@@ -34,9 +72,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUserState] = useState<SelfUser | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(() => !isStaticHost);
 
-  // Check active session on initial mount (skipped on static GitHub Pages host)
+  // Check active session on initial mount (skipped on static host or unhinted guest public routes)
   useEffect(() => {
-    if (isStaticHost) {
+    if (isStaticHost || (isPublicGuestRoute() && !hasSessionHint())) {
       setCsrfToken(null);
       setUserState(null);
       queryClient.setQueryData(ME_QUERY_KEY, null);
@@ -48,12 +86,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     fetchMeDeduplicated()
       .then((data) => {
         if (!active) return;
+        setSessionHint();
         setCsrfToken(data.csrfToken);
         setUserState(data.user);
         queryClient.setQueryData(ME_QUERY_KEY, data);
       })
-      .catch(() => {
+      .catch((err) => {
         if (!active) return;
+        if (err instanceof ApiError && err.status === 401) {
+          clearSessionHint();
+        }
         setCsrfToken(null);
         setUserState(null);
         queryClient.setQueryData(ME_QUERY_KEY, null);
@@ -75,6 +117,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         );
       }
       const data = await authApi.login({ identifier, password });
+      setSessionHint();
       setCsrfToken(data.csrfToken);
       setUserState(data.user);
       queryClient.setQueryData(ME_QUERY_KEY, data);
@@ -92,6 +135,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         );
       }
       const data = await authApi.register(input);
+      setSessionHint();
       setCsrfToken(data.csrfToken);
       setUserState(data.user);
       queryClient.setQueryData(ME_QUERY_KEY, data);
@@ -104,6 +148,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     try {
       await authApi.logout();
     } finally {
+      clearSessionHint();
       setCsrfToken(null);
       setUserState(null);
       queryClient.clear();

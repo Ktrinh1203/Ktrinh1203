@@ -36,7 +36,8 @@ export function CompactWaveform({ waveforms, dark = false, plainLanguage = false
   const [scaleMode, setScaleMode] = useState<'auto' | 'fixed'>('auto');
   const [playing, setPlaying] = useState(false);
   const [scrubIdx, setScrubIdx] = useState<number | null>(null);
-  const [sweep, setSweep] = useState(0);
+  const sweepRef = useRef(0);
+  const sweepLineRef = useRef<SVGLineElement | null>(null);
   const svgRef = useRef<SVGSVGElement | null>(null);
   const draggingRef = useRef(false);
 
@@ -45,27 +46,56 @@ export function CompactWaveform({ waveforms, dark = false, plainLanguage = false
   const nTotal = times.length;
   const activeMap = mode === 'raw' && hasRaw ? waveforms.raw! : waveforms.filtered;
 
-  useEffect(() => {
-    if (!playing || nTotal < 2) return;
-    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
-    let raf = 0;
-    let last = performance.now();
-    const tick = (now: number) => {
-      const dt = (now - last) / 1000;
-      last = now;
-      setSweep((p) => (p + dt / 4.5) % 1);
-      raf = requestAnimationFrame(tick);
-    };
-    raf = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(raf);
-  }, [playing, nTotal]);
-
   const width = 360;
   const labelW = plainLanguage ? 62 : 34;
   const plotW = width - labelW - 8;
   const laneH = 34;
   const topPad = 6;
   const height = topPad + channels.length * laneH + 10;
+
+  useEffect(() => {
+    if (!playing || nTotal < 2) return;
+    if (
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    ) {
+      return;
+    }
+    let raf = 0;
+    let last = performance.now();
+    const tick = (now: number) => {
+      raf = 0;
+      if (document.hidden) return;
+      const dt = (now - last) / 1000;
+      last = now;
+      sweepRef.current = (sweepRef.current + dt / 4.5) % 1;
+      const xStr = (labelW + sweepRef.current * plotW).toFixed(2);
+      if (sweepLineRef.current) {
+        sweepLineRef.current.setAttribute('x1', xStr);
+        sweepLineRef.current.setAttribute('x2', xStr);
+      }
+      raf = requestAnimationFrame(tick);
+    };
+    const onVisibilityChange = () => {
+      if (document.hidden) {
+        if (raf) {
+          cancelAnimationFrame(raf);
+          raf = 0;
+        }
+      } else if (!raf) {
+        last = performance.now();
+        raf = requestAnimationFrame(tick);
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    if (!document.hidden) {
+      raf = requestAnimationFrame(tick);
+    }
+    return () => {
+      if (raf) cancelAnimationFrame(raf);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
+  }, [playing, nTotal, labelW, plotW]);
 
   const channelGains = useMemo(() => {
     return channels.map((ch) => {
@@ -109,9 +139,7 @@ export function CompactWaveform({ waveforms, dark = false, plainLanguage = false
   const activeIdx =
     scrubIdx !== null
       ? Math.max(0, Math.min(nTotal - 1, scrubIdx))
-      : playing
-        ? Math.min(nTotal - 1, Math.floor(sweep * nTotal))
-        : null;
+      : null;
 
   const updateScrub = (clientX: number) => {
     if (!svgRef.current || nTotal < 2) return;
@@ -320,11 +348,12 @@ export function CompactWaveform({ waveforms, dark = false, plainLanguage = false
           );
         })}
 
-        {cursorX !== null && (
+        {(cursorX !== null || playing) && (
           <line
-            x1={cursorX}
+            ref={sweepLineRef}
+            x1={cursorX ?? labelW + sweepRef.current * plotW}
             y1={topPad}
-            x2={cursorX}
+            x2={cursorX ?? labelW + sweepRef.current * plotW}
             y2={height - 8}
             stroke={dark ? '#6EE7B7' : '#15803D'}
             strokeWidth="1.2"

@@ -236,6 +236,7 @@ interface OscilloscopeCanvasProps {
   writeIdxRef: MutableRefObject<number>;
   filledCountRef: MutableRefObject<number>;
   dirtyRef: MutableRefObject<boolean>;
+  scheduleDrawRef: MutableRefObject<(() => void) | null>;
 }
 
 function OscilloscopeCanvas({
@@ -247,6 +248,7 @@ function OscilloscopeCanvas({
   writeIdxRef,
   filledCountRef,
   dirtyRef,
+  scheduleDrawRef,
 }: OscilloscopeCanvasProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const canvasWrapRef = useRef<HTMLDivElement | null>(null);
@@ -260,7 +262,8 @@ function OscilloscopeCanvas({
 
   useEffect(() => {
     dirtyRef.current = true;
-  }, [scaleUv, scopePaused, sampleRateSps, dirtyRef]);
+    scheduleDrawRef.current?.();
+  }, [scaleUv, scopePaused, sampleRateSps, dirtyRef, scheduleDrawRef]);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -462,6 +465,28 @@ function OscilloscopeCanvas({
       );
     };
 
+    let rafId = 0;
+    const draw = () => {
+      rafId = 0;
+      if (pausedRef.current || document.hidden) return;
+      if (dirtyRef.current) {
+        dirtyRef.current = false;
+        drawFrame();
+      }
+      if (dirtyRef.current && !pausedRef.current && !document.hidden) {
+        scheduleDraw();
+      }
+    };
+
+    const scheduleDraw = () => {
+      if (rafId !== 0 || !dirtyRef.current || pausedRef.current || document.hidden) {
+        return;
+      }
+      rafId = window.requestAnimationFrame(draw);
+    };
+
+    scheduleDrawRef.current = scheduleDraw;
+
     const syncCanvasSize = () => {
       const dpr = Math.min(window.devicePixelRatio || 1, 2);
       const cssWidth = Math.max(280, Math.floor(wrap.clientWidth));
@@ -478,21 +503,31 @@ function OscilloscopeCanvas({
     const ro = new ResizeObserver(() => syncCanvasSize());
     ro.observe(wrap);
 
-    let rafId = 0;
-    const draw = () => {
-      if (dirtyRef.current && !pausedRef.current) {
-        dirtyRef.current = false;
-        drawFrame();
+    const onVisibilityChange = () => {
+      if (document.hidden) {
+        if (rafId !== 0) {
+          window.cancelAnimationFrame(rafId);
+          rafId = 0;
+        }
+      } else if (dirtyRef.current && !pausedRef.current) {
+        scheduleDraw();
       }
-      rafId = window.requestAnimationFrame(draw);
     };
+    document.addEventListener('visibilitychange', onVisibilityChange);
 
-    rafId = window.requestAnimationFrame(draw);
+    if (dirtyRef.current && !pausedRef.current && !document.hidden) {
+      scheduleDraw();
+    }
+
     return () => {
-      window.cancelAnimationFrame(rafId);
+      scheduleDrawRef.current = null;
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      if (rafId !== 0) {
+        window.cancelAnimationFrame(rafId);
+      }
       ro.disconnect();
     };
-  }, [isProfessional, ringRef, writeIdxRef, filledCountRef, dirtyRef]);
+  }, [isProfessional, ringRef, writeIdxRef, filledCountRef, dirtyRef, scheduleDrawRef]);
 
   return (
     <div
@@ -539,6 +574,7 @@ export function HardwareDevicePanel({ isProfessional = false }: HardwareDevicePa
   const writeIdxRef = useRef<number>(0);
   const filledCountRef = useRef<number>(0);
   const dirtyRef = useRef<boolean>(true);
+  const scheduleDrawRef = useRef<(() => void) | null>(null);
   const recentSamplesCounterRef = useRef<number>(0);
   const totalSamplesRef = useRef<number>(0);
   const [liveStats, setLiveStats] = useState<{ sps: number; total: number }>({ sps: 0, total: 0 });
@@ -547,6 +583,7 @@ export function HardwareDevicePanel({ isProfessional = false }: HardwareDevicePa
     queryKey: ['devices'],
     queryFn: () => devicesApi.list(),
     refetchInterval: 15000,
+    refetchIntervalInBackground: false,
   });
 
   const devices = useMemo(() => overviewQuery.data?.devices ?? [], [overviewQuery.data?.devices]);
@@ -578,6 +615,7 @@ export function HardwareDevicePanel({ isProfessional = false }: HardwareDevicePa
     queryFn: () => devicesApi.getTelemetry(selectedDevice!.id),
     enabled: Boolean(selectedDevice?.id),
     refetchInterval: 12000,
+    refetchIntervalInBackground: false,
   });
 
   const isConnected = Boolean(
@@ -610,6 +648,7 @@ export function HardwareDevicePanel({ isProfessional = false }: HardwareDevicePa
     writeIdxRef.current = idx;
     filledCountRef.current = filled;
     dirtyRef.current = true;
+    scheduleDrawRef.current?.();
 
     if (countForRate) {
       recentSamplesCounterRef.current += samples.length;
@@ -626,6 +665,7 @@ export function HardwareDevicePanel({ isProfessional = false }: HardwareDevicePa
     recentSamplesCounterRef.current = 0;
     totalSamplesRef.current = 0;
     dirtyRef.current = true;
+    scheduleDrawRef.current?.();
     setLiveStats({ sps: 0, total: 0 });
   }, []);
 
@@ -681,7 +721,8 @@ export function HardwareDevicePanel({ isProfessional = false }: HardwareDevicePa
     const timer = window.setInterval(() => {
       const sps = recentSamplesCounterRef.current;
       recentSamplesCounterRef.current = 0;
-      setLiveStats({ sps, total: totalSamplesRef.current });
+      const total = totalSamplesRef.current;
+      setLiveStats((prev) => (prev.sps === sps && prev.total === total ? prev : { sps, total }));
     }, 1000);
     return () => window.clearInterval(timer);
   }, []);
@@ -1484,6 +1525,7 @@ export function HardwareDevicePanel({ isProfessional = false }: HardwareDevicePa
                 writeIdxRef={writeIdxRef}
                 filledCountRef={filledCountRef}
                 dirtyRef={dirtyRef}
+                scheduleDrawRef={scheduleDrawRef}
               />
             )}
 

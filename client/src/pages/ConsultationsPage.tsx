@@ -721,9 +721,9 @@ export function ConsultationsPage() {
                 </div>
 
                 {/* Title */}
-                <h3 className="text-sm sm:text-base font-semibold text-[#141413] leading-snug">
+                <h2 className="text-sm sm:text-base font-semibold text-[#141413] leading-snug">
                   {ticket.title}
-                </h3>
+                </h2>
 
                 {/* Concise 1-Line 115 Urgent Alert Badge inside Urgent Cards (SAFETY INVARIANT) */}
                 {ticket.urgentRedFlag && (

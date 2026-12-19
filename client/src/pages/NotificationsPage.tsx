@@ -11,7 +11,8 @@ export function NotificationsPage() {
   const { data, isLoading } = useQuery({
     queryKey: ['notifications'],
     queryFn: () => notificationsApi.getAll(50),
-    refetchInterval: 10000,
+    refetchInterval: 15_000,
+    refetchIntervalInBackground: false,
   });
 
   const markAllMutation = useMutation({

@@ -85,6 +85,7 @@ export function NeuralMeshCanvas() {
 
     let raf = 0;
     const draw = () => {
+      raf = 0;
       ctx.clearRect(0, 0, w, h);
       const ptr = pointerRef.current;
       const pulses = pulsesRef.current;
@@ -145,12 +146,25 @@ export function NeuralMeshCanvas() {
         ctx.fill();
       }
 
-      if (!reducedMotion) raf = requestAnimationFrame(draw);
+      if (!reducedMotion && !document.hidden) raf = requestAnimationFrame(draw);
     };
 
+    const onVisibilityChange = () => {
+      if (document.hidden) {
+        if (raf) {
+          cancelAnimationFrame(raf);
+          raf = 0;
+        }
+      } else if (!reducedMotion && !raf) {
+        draw();
+      }
+    };
+
+    document.addEventListener('visibilitychange', onVisibilityChange);
     draw();
     return () => {
-      cancelAnimationFrame(raf);
+      if (raf) cancelAnimationFrame(raf);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
       ro?.disconnect();
       window.removeEventListener('pointermove', onPointer);
       window.removeEventListener('pointerdown', onTap);

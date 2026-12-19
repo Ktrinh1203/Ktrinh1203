@@ -275,12 +275,18 @@ function buildMobilePatientSummary(
     };
   }
 
+  const darVal = Number.isFinite(analysis.biomarkers.meanDar)
+    ? analysis.biomarkers.meanDar
+    : 0;
   const label = analysis.classificationLabel;
+  const isControlOrBalanced =
+    label === 'CONTROL' || (bsiVal < 0.16 && darVal < 2.5);
+  const abnormalSegments = analysis.signalQuality?.abnormalSegments ?? [];
   const hasFocalSlowingOrAsymmetry =
     bsiVal >= 0.28 ||
-    (analysis.signalQuality?.abnormalSegments ?? []).some((seg) =>
-      /FOCAL_SLOWING|ASYM/i.test(seg.type),
-    );
+    abnormalSegments.some((seg) => /FOCAL_SLOWING/i.test(seg.type)) ||
+    (!isControlOrBalanced &&
+      abnormalSegments.some((seg) => /ASYM/i.test(seg.type)));
 
   if (label === 'CONTROL' && !hasFocalSlowingOrAsymmetry) {
     return {

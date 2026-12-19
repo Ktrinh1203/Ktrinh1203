@@ -368,7 +368,7 @@ export function RewardsPage() {
 
   const effectiveServerNow =
     latestServerNow ?? ordersData?.serverNow ?? packagesData?.serverNow ?? null;
-  const orderTtlSeconds = latestOrderTtlSeconds ?? packagesData?.orderTtlSeconds ?? 600;
+  const orderTtlSeconds = latestOrderTtlSeconds ?? packagesData?.orderTtlSeconds ?? 180;
   const reminderWindowSeconds =
     latestReminderWindowSeconds ?? packagesData?.reminderWindowSeconds ?? 60;
   const sandboxEnabled = Boolean(packagesData?.sandboxEnabled);

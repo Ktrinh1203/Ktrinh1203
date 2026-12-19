@@ -332,13 +332,17 @@ export function buildPatientEegSummary(
   }
 
   const label = analysis.classificationLabel;
+  const darVal = Number.isFinite(analysis.biomarkers.meanDar) ? analysis.biomarkers.meanDar : 0;
+  const isNormalControlRange = label === 'CONTROL' && (bsiVal < 0.28 || (bsiVal < 0.16 && darVal < 2.5));
   const hasFocalSlowingOrAsymmetry =
     bsiVal >= 0.28 ||
-    (analysis.signalQuality?.abnormalSegments ?? []).some((seg) =>
-      /FOCAL_SLOWING|ASYM/i.test(seg.type),
-    );
+    (label !== 'CONTROL' &&
+      !(bsiVal < 0.16 && darVal < 2.5) &&
+      (analysis.signalQuality?.abnormalSegments ?? []).some((seg) =>
+        /FOCAL_SLOWING|ASYM/i.test(seg.type),
+      ));
 
-  if (label === 'CONTROL' && !hasFocalSlowingOrAsymmetry) {
+  if (isNormalControlRange) {
     return {
       tone: 'calm',
       badge: 'Ổn định',
