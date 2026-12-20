@@ -110,7 +110,7 @@ export function MobileShell() {
   const { data: walletData } = useQuery({
     queryKey: ['my-wallet'],
     queryFn: () => rewardsApi.getWallet(),
-    enabled: Boolean(user),
+    enabled: Boolean(user && user.role !== 'ADMIN'),
   });
 
   const { data: queueData } = useQuery({
@@ -714,19 +714,21 @@ export function MobileShell() {
 
             {/* Quick Navigation Rows */}
             <div className="divide-y divide-[#EDF3EF] rounded-2xl border border-[#DCE6DF] bg-white overflow-hidden">
-              <Link
-                to="/wallet"
-                onClick={() => setAccountOpen(false)}
-                className="flex items-center justify-between px-4 h-12 hover:bg-[#F5FAF7] transition-colors"
-              >
-                <span className="flex items-center gap-3 text-sm font-medium text-[#111827]">
-                  <Coins className="size-4.5 text-[#16A34A]" aria-hidden />
-                  <span>Ví Credit</span>
-                </span>
-                <span className="font-mono text-sm font-bold text-[#15803D] tabular-nums">
-                  {balance.toLocaleString('vi-VN')}
-                </span>
-              </Link>
+              {user.role !== 'ADMIN' && (
+                <Link
+                  to="/wallet"
+                  onClick={() => setAccountOpen(false)}
+                  className="flex items-center justify-between px-4 h-12 hover:bg-[#F5FAF7] transition-colors"
+                >
+                  <span className="flex items-center gap-3 text-sm font-medium text-[#111827]">
+                    <Coins className="size-4.5 text-[#16A34A]" aria-hidden />
+                    <span>Ví Credit</span>
+                  </span>
+                  <span className="font-mono text-sm font-bold text-[#15803D] tabular-nums">
+                    {balance.toLocaleString('vi-VN')}
+                  </span>
+                </Link>
+              )}
 
               <Link
                 to={`/u/${user.username}`}

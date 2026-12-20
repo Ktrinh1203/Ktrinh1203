@@ -2080,10 +2080,18 @@ function MobilePsdChart({
 // 7-Section HTML Report Export (Sample & CSV)
 // ---------------------------------------------------------------------------
 
-function buildFallbackMobileSvg(analysis: QeegAnalysisResult): string {
-  const wf = analysis.waveforms;
-  const channels = (wf.channels.length > 0 ? wf.channels : ['F3', 'F4', 'C3', 'C4', 'O1', 'O2']).slice(0, 8);
-  const times = wf.time;
+function buildMobileFallbackWaveformSvg(analysis: QeegAnalysisResult): string {
+  const wf =
+    analysis.waveforms ??
+    (analysis as { waveformPreview?: QeegAnalysisResult['waveforms'] }).waveformPreview;
+  const baseChannels =
+    wf?.channels && wf.channels.length > 0 ? wf.channels : [...STANDARD_6_CHANNELS];
+  const mergedChannels = [...baseChannels];
+  for (const std of STANDARD_6_CHANNELS) {
+    if (!mergedChannels.includes(std)) mergedChannels.push(std);
+  }
+  const channels = mergedChannels.slice(0, 6);
+  const times = wf?.time ?? [];
   const n = times.length;
   if (n < 2) {
     return '<div style="padding:14px;border:1px dashed #cbd5e1;color:#64748b;font-size:12px;">Bản ghi không có dữ liệu sóng để dựng biểu đồ.</div>';
@@ -2111,7 +2119,7 @@ function buildFallbackMobileSvg(analysis: QeegAnalysisResult): string {
   const lanes = channels
     .map((ch, idx) => {
       const cy = topPad + idx * laneH + laneH / 2;
-      const arr = wf.filtered[ch] ?? wf.raw?.[ch] ?? [];
+      const arr = wf?.filtered?.[ch] ?? wf?.raw?.[ch] ?? [];
       let maxAbs = 50;
       for (let i = 0; i < arr.length; i += step) {
         const a = Math.abs(arr[i] ?? 0);
@@ -2182,9 +2190,15 @@ function exportMobileClinicalReport(params: {
     svgElement,
   } = params;
 
-  let svgMarkup = buildFallbackMobileSvg(analysis);
-  if (svgElement) {
-    const clone = svgElement.cloneNode(true) as SVGSVGElement;
+  const mountedWaveformSvg =
+    svgElement && svgElement.isConnected
+      ? svgElement
+      : typeof document !== 'undefined'
+        ? (document.querySelector('#mob-sec-waveform svg') as SVGSVGElement | null)
+        : null;
+  let svgMarkup = buildMobileFallbackWaveformSvg(analysis);
+  if (mountedWaveformSvg) {
+    const clone = mountedWaveformSvg.cloneNode(true) as SVGSVGElement;
     clone.removeAttribute('class');
     clone.setAttribute(
       'style',
@@ -3605,25 +3619,26 @@ export function EegPage() {
               )}
 
               {/* =========================================================== */}
-              {/* TAB 2: SÓNG EEG (Default Open, Always Mounted for SVG Export) */}
+              {/* TAB 2: SÓNG EEG (Lazy Mounted on Active Tab to Save RAM)    */}
               {/* =========================================================== */}
-              <section
-                id="mob-sec-waveform"
-                role="tabpanel"
-                aria-labelledby="mob-tab-waveform"
-                aria-hidden={clinicalTab !== 'waveform'}
-                className={cn(clinicalTab === 'waveform' ? 'block space-y-2' : 'hidden')}
-              >
-                <MobileClinicalWaveform
-                  waveforms={analysis.waveforms}
-                  isProfessional={isProfessional}
-                  channelQuality={derived.qualityAssessment.channels}
-                  annotations={derived.annotations}
-                  selectedInterval={selectedInterval}
-                  onClearInterval={() => setSelectedInterval(null)}
-                  svgRef={waveformSvgRef}
-                />
-              </section>
+              {clinicalTab === 'waveform' && (
+                <section
+                  id="mob-sec-waveform"
+                  role="tabpanel"
+                  aria-labelledby="mob-tab-waveform"
+                  className="space-y-2"
+                >
+                  <MobileClinicalWaveform
+                    waveforms={analysis.waveforms}
+                    isProfessional={isProfessional}
+                    channelQuality={derived.qualityAssessment.channels}
+                    annotations={derived.annotations}
+                    selectedInterval={selectedInterval}
+                    onClearInterval={() => setSelectedInterval(null)}
+                    svgRef={waveformSvgRef}
+                  />
+                </section>
+              )}
 
               {/* =========================================================== */}
               {/* TAB 3: QEEG                                                 */}
