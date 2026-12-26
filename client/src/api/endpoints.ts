@@ -584,6 +584,8 @@ export const qeegApi = {
     subjectCode?: string;
     clinicalNote?: string;
     deidentifiedConfirmed: boolean;
+    engineSource?: string;
+    featureSchemaVersion?: string;
     analysis: import('./types').QeegAnalysisResult | QeegAnalysisResponse;
   }) =>
     api<{
@@ -654,10 +656,14 @@ export const neuralDbApi = {
       `/neural-db/samples/${encodeURIComponent(id)}/verify`,
       { method: 'PATCH', body: body ?? {} },
     ),
-  exportUrl: (format: 'csv' | 'jsonl', query?: { clinicalCategory?: string; split?: string }) => {
+  exportUrl: (
+    format: 'csv' | 'jsonl',
+    query?: { clinicalCategory?: string; split?: string; schemaVersion?: string },
+  ) => {
     const params = new URLSearchParams({ format });
     if (query?.clinicalCategory) params.set('clinicalCategory', query.clinicalCategory);
     if (query?.split) params.set('split', query.split);
+    if (query?.schemaVersion) params.set('schemaVersion', query.schemaVersion);
     return `/api/neural-db/export?${params.toString()}`;
   },
 };

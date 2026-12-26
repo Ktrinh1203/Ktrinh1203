@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { clinicalCategories } from '../neural-db/neural-db.schemas.js';
+import { datasetIdSchema } from '../state-store/eeg-dataset.repository.js';
 
 export const listDataBankQuerySchema = z.object({
   clinicalCategory: z.enum(clinicalCategories).optional(),
@@ -7,7 +8,7 @@ export const listDataBankQuerySchema = z.object({
 });
 
 export const createDataBankListingSchema = z.object({
-  datasetId: z.string().trim().min(1).max(80).optional(),
+  datasetId: datasetIdSchema.nullable().optional(),
   title: z.string().trim().min(5, 'Tiêu đề gói dữ liệu tối thiểu 5 ký tự').max(220),
   summary: z.string().trim().min(10, 'Mô tả tóm tắt tối thiểu 10 ký tự').max(2000),
   clinicalCategory: z.enum(clinicalCategories),

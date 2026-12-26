@@ -1,3 +1,4 @@
+import type { Prisma } from '@prisma/client';
 import { prisma } from '../../lib/prisma.js';
 import { userSummarySelect } from '../users/users.select.js';
 import { formatPost } from '../posts/posts.service.js';
@@ -46,7 +47,8 @@ export async function search(filter: SearchFilter, viewerId?: string) {
 
   // 2. Search Professionals (Doctors & Researchers)
   if (category === 'all' || category === 'professionals') {
-    const profWhere: any = {
+    const profWhere: Prisma.ProfessionalProfileWhereInput = {
+      verificationStatus: 'VERIFIED',
       user: { status: 'ACTIVE' },
     };
 
@@ -73,7 +75,17 @@ export async function search(filter: SearchFilter, viewerId?: string) {
       where: profWhere,
       take: limit,
       orderBy: [{ verificationStatus: 'asc' }, { updatedAt: 'desc' }],
-      include: {
+      select: {
+        id: true,
+        userId: true,
+        type: true,
+        title: true,
+        specialty: true,
+        institution: true,
+        researchInterests: true,
+        verificationStatus: true,
+        verifiedAt: true,
+        updatedAt: true,
         user: { select: userSummarySelect },
       },
     });

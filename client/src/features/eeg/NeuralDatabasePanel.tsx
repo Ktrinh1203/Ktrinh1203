@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   CheckCircle2,
@@ -42,6 +42,43 @@ const FEATURE_GROUPS = [
   { start: 72, end: 80, title: 'F73–F80 · Chỉ số tổng hợp toàn cục & chất lượng tín hiệu' },
 ];
 
+function getSampleSchemaBadge(sample: NeuralTrainingSampleItem): {
+  label: string;
+  title: string;
+  cls: string;
+} {
+  const schema = sample.featureSchemaVersion?.trim();
+  const isLegacy = !schema || schema === 'legacy_unspecified';
+  if (sample.engineSource === 'python_qeeg_service' || (schema && schema.startsWith('py_v1'))) {
+    const verMatch = schema?.match(/^py_v(\d+)/i);
+    const label = verMatch ? `Python v${verMatch[1]}` : 'Python v1';
+    return {
+      label,
+      title: `Engine: ${sample.engineSource ?? 'python_qeeg_service'}${schema ? ` · Schema: ${schema}` : ''}`,
+      cls: 'border-emerald-200 bg-emerald-50 text-emerald-800',
+    };
+  }
+  if (sample.engineSource === 'ts_dsp_fallback' || (schema && schema.startsWith('ts_v1'))) {
+    return {
+      label: 'TS Fallback',
+      title: `Engine: ${sample.engineSource ?? 'ts_dsp_fallback'}${schema ? ` · Schema: ${schema}` : ''}`,
+      cls: 'border-amber-200 bg-amber-50 text-amber-900',
+    };
+  }
+  if (!isLegacy && schema) {
+    return {
+      label: schema,
+      title: `Schema đặc trưng: ${schema}`,
+      cls: 'border-slate-200 bg-slate-100 text-slate-700',
+    };
+  }
+  return {
+    label: 'Chưa rõ schema',
+    title: `Engine: ${sample.engineSource ?? 'legacy_unspecified'} · Schema: ${schema || 'legacy_unspecified'}`,
+    cls: 'border-slate-200 bg-slate-50 text-slate-500',
+  };
+}
+
 export function NeuralDatabasePanel({ isProfessional = false }: NeuralDatabasePanelProps) {
   const { user } = useAuth();
   const { isVerifiedHCP } = useMode();
@@ -50,6 +87,7 @@ export function NeuralDatabasePanel({ isProfessional = false }: NeuralDatabasePa
   const [categoryFilter, setCategoryFilter] = useState<string>('');
   const [labelFilter, setLabelFilter] = useState<string>('');
   const [splitFilter, setSplitFilter] = useState<string>('');
+  const [schemaFilter, setSchemaFilter] = useState<string>('');
   const [verifiedOnly, setVerifiedOnly] = useState<boolean>(false);
   const [inspectedSample, setInspectedSample] = useState<NeuralTrainingSampleItem | null>(null);
   const [verifyLabel, setVerifyLabel] = useState<NeuralLabel>('CONTROL');
@@ -122,13 +160,34 @@ export function NeuralDatabasePanel({ isProfessional = false }: NeuralDatabasePa
   const samples = samplesQuery.data?.samples ?? [];
   const totalCount = Math.max(stats?.totalSamples ?? 0, 1);
 
+  const distinctSchemas = useMemo(() => {
+    const set = new Set<string>();
+    for (const s of samples) {
+      const schema = s.featureSchemaVersion?.trim();
+      if (schema) set.add(schema);
+    }
+    return Array.from(set).sort();
+  }, [samples]);
+
+  const hasMixedSchemas = distinctSchemas.length > 1;
+
+  const visibleSamples = useMemo(
+    () =>
+      schemaFilter
+        ? samples.filter((s) => s.featureSchemaVersion?.trim() === schemaFilter)
+        : samples,
+    [samples, schemaFilter],
+  );
+
   const exportCsvHref = neuralDbApi.exportUrl('csv', {
     clinicalCategory: categoryFilter || undefined,
     split: splitFilter || undefined,
+    schemaVersion: schemaFilter || undefined,
   });
   const exportJsonlHref = neuralDbApi.exportUrl('jsonl', {
     clinicalCategory: categoryFilter || undefined,
     split: splitFilter || undefined,
+    schemaVersion: schemaFilter || undefined,
   });
 
   const labelDistributionSummary = stats ? (
@@ -184,26 +243,49 @@ export function NeuralDatabasePanel({ isProfessional = false }: NeuralDatabasePa
             </h2>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
-            <a
-              href={exportCsvHref}
-              download
-              className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-bold text-slate-800 hover:bg-slate-50 shadow-2xs transition-colors"
-            >
-              <Download className="size-3.5 text-teal-700" aria-hidden />
-              <span>Xuất bảng số liệu (.csv)</span>
-            </a>
-            <a
-              href={exportJsonlHref}
-              download
-              className={cn(
-                'inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-bold text-white shadow-2xs transition-colors',
-                isProfessional ? 'bg-[#162B47] hover:bg-[#1e3a5f]' : 'bg-teal-700 hover:bg-teal-800',
-              )}
-            >
-              <FileCode2 className="size-3.5" aria-hidden />
-              <span>Xuất dữ liệu huấn luyện</span>
-            </a>
+          <div className="flex flex-col items-stretch lg:items-end gap-2 shrink-0">
+            {hasMixedSchemas && (
+              <div
+                role="status"
+                className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-1.5 text-xs font-medium text-amber-950"
+              >
+                Tập dữ liệu hiện chứa nhiều phiên bản vector đặc trưng không tương thích — hãy lọc theo schema trước khi huấn luyện AI
+              </div>
+            )}
+            <div className="flex flex-wrap items-center gap-2">
+              <select
+                aria-label="Lọc theo schema vector đặc trưng"
+                value={schemaFilter}
+                onChange={(e) => setSchemaFilter(e.target.value)}
+                className="h-8 rounded-md border border-slate-300 bg-white px-2.5 text-xs font-medium text-slate-800"
+              >
+                <option value="">Tất cả schema</option>
+                {distinctSchemas.map((schema) => (
+                  <option key={schema} value={schema}>
+                    Schema: {schema}
+                  </option>
+                ))}
+              </select>
+              <a
+                href={exportCsvHref}
+                download
+                className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-bold text-slate-800 hover:bg-slate-50 shadow-2xs transition-colors"
+              >
+                <Download className="size-3.5 text-teal-700" aria-hidden />
+                <span>Xuất bảng số liệu (.csv)</span>
+              </a>
+              <a
+                href={exportJsonlHref}
+                download
+                className={cn(
+                  'inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-bold text-white shadow-2xs transition-colors',
+                  isProfessional ? 'bg-[#162B47] hover:bg-[#1e3a5f]' : 'bg-teal-700 hover:bg-teal-800',
+                )}
+              >
+                <FileCode2 className="size-3.5" aria-hidden />
+                <span>Xuất dữ liệu huấn luyện</span>
+              </a>
+            </div>
           </div>
         </div>
 
@@ -340,7 +422,7 @@ export function NeuralDatabasePanel({ isProfessional = false }: NeuralDatabasePa
       <Card className="p-0 overflow-hidden border-slate-300 shadow-2xs">
         <div className="px-4 py-3 bg-slate-50 border-b border-slate-200 flex items-center justify-between gap-2">
           <h3 className="text-xs sm:text-sm font-bold text-slate-900">
-            Dữ liệu sóng não chuẩn hóa ({samples.length})
+            Dữ liệu sóng não chuẩn hóa ({visibleSamples.length})
           </h3>
           <span className="text-[11px] font-mono text-slate-500">
             Đã ẩn danh cá nhân
@@ -353,7 +435,7 @@ export function NeuralDatabasePanel({ isProfessional = false }: NeuralDatabasePa
           <div className="p-4">
             <Alert tone="error">{errorMessage(samplesQuery.error)}</Alert>
           </div>
-        ) : samples.length === 0 ? (
+        ) : visibleSamples.length === 0 ? (
           <EmptyState
             icon={<Database className="size-6" />}
             title="Không có mẫu dữ liệu khớp bộ lọc"
@@ -382,16 +464,30 @@ export function NeuralDatabasePanel({ isProfessional = false }: NeuralDatabasePa
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200/80">
-                {samples.map((sample) => {
+                {visibleSamples.map((sample) => {
                   const catMeta = CLINICAL_CATEGORY_META[sample.clinicalCategory];
                   const lblMeta = NEURAL_LABEL_META[sample.groundTruthLabel];
                   const splitMeta = DATASET_SPLIT_META[sample.split];
+                  const schemaBadge = getSampleSchemaBadge(sample);
                   return (
                     <tr key={sample.id} className="hover:bg-slate-50/90">
                       <td className="py-2.5 pl-2.5 pr-1.5 whitespace-nowrap">
-                        <div className="font-mono font-bold text-[#1E3A5F]">{sample.subjectCode}</div>
+                        <div className="font-mono font-bold text-[#1E3A5F]">
+                          {sample.subjectCode}
+                        </div>
                         <div className="text-[10px] font-mono text-slate-500">
                           {sample.channelsCount}ch · {sample.samplingRateHz}Hz · Q={(sample.signalQualityScore * 100).toFixed(0)}%
+                        </div>
+                        <div className="mt-0.5">
+                          <span
+                            title={schemaBadge.title}
+                            className={cn(
+                              'inline-flex rounded border px-1.5 py-0.5 text-[9.5px] font-mono font-semibold leading-none',
+                              schemaBadge.cls,
+                            )}
+                          >
+                            {schemaBadge.label}
+                          </span>
                         </div>
                       </td>
                       <td className="py-2.5 px-1.5 whitespace-nowrap">
@@ -499,7 +595,8 @@ export function NeuralDatabasePanel({ isProfessional = false }: NeuralDatabasePa
                   Chi tiết mẫu sóng não: {sanitizeClinicalDisplayText(inspectedSample.subjectCode)}
                 </h3>
                 <p className="text-[11px] text-slate-300 font-mono">
-                  {inspectedSample.montage} · {inspectedSample.samplingRateHz} Hz · Dữ liệu sóng não chuẩn hóa
+                  {inspectedSample.montage} · {inspectedSample.samplingRateHz} Hz ·{' '}
+                  {getSampleSchemaBadge(inspectedSample).label}
                 </p>
               </div>
               <button

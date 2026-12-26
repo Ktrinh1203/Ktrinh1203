@@ -356,7 +356,9 @@ describe('Adversarial FinTech Ledger, VietQR Payments & Cybersecurity Hardening 
     const doctor = await registerUser({ username: 'payout_doctor' });
     const sponsor = await registerUser({ username: 'payout_sponsor' });
 
-    const postureRes = await doctor.get('/api/realtime/security-status').expect(200);
+    await doctor.get('/api/realtime/security-status').expect(403);
+
+    const postureRes = await admin.get('/api/realtime/security-status').expect(200);
     expect(postureRes.body.status).toBe('hardened');
     expect(postureRes.body.protections).toMatchObject({
       ledgerHashChain: 'HMAC-SHA256',

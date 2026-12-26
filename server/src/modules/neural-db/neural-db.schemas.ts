@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { datasetIdSchema } from '../state-store/eeg-dataset.repository.js';
 
 export const clinicalCategories = [
   'VASCULAR_STROKE',
@@ -18,7 +19,7 @@ export const neuralLabels = [
 export const datasetSplits = ['TRAIN', 'VALIDATION', 'TEST', 'EXTERNAL_HOLDOUT'] as const;
 
 export const createNeuralSampleSchema = z.object({
-  datasetId: z.string().trim().min(1).max(80).optional(),
+  datasetId: datasetIdSchema.nullable().optional(),
   subjectCode: z.string().trim().min(2, 'Mã định danh ẩn danh tối thiểu 2 ký tự').max(60),
   clinicalCategory: z.enum(clinicalCategories),
   groundTruthLabel: z.enum(neuralLabels),
@@ -45,6 +46,8 @@ export const createNeuralSampleSchema = z.object({
     channels: z.array(z.string().trim().min(1)).max(32),
     filtered: z.record(z.string(), z.array(z.number().finite()).max(1000)),
   }),
+  engineSource: z.enum(['python_qeeg_service', 'ts_dsp_fallback', 'legacy_unspecified']).optional(),
+  featureSchemaVersion: z.string().max(80).optional(),
   deidentifiedConfirmed: z.boolean().refine((val) => val === true, {
     message: 'Bắt buộc xác nhận bản ghi đã khử danh tính cá nhân (deidentifiedConfirmed = true).',
   }),
@@ -71,4 +74,5 @@ export const exportNeuralDbQuerySchema = z.object({
   format: z.enum(['csv', 'jsonl']).default('csv'),
   clinicalCategory: z.enum(clinicalCategories).optional(),
   split: z.enum(datasetSplits).optional(),
+  schemaVersion: z.string().max(80).optional(),
 });

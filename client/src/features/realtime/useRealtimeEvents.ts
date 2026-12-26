@@ -79,12 +79,18 @@ export function useRealtimeEvents(enabled?: boolean) {
       es.addEventListener(eventName, handler);
     }
 
+    es.onerror = () => {
+      // Browser EventSource automatically retries on transient disconnects unless CLOSED.
+      console.warn('[Realtime SSE] Kết nối tạm thời gián đoạn (readyState=%d).', es.readyState);
+    };
+
     es.addEventListener('message:new', onMessageNew);
     es.addEventListener('notification:new', onNotificationNew);
     es.addEventListener('payment:paid', onWalletOrPaymentUpdate);
     es.addEventListener('wallet:updated', onWalletOrPaymentUpdate);
 
     return () => {
+      es.onerror = null;
       es.removeEventListener('message:new', onMessageNew);
       es.removeEventListener('notification:new', onNotificationNew);
       es.removeEventListener('payment:paid', onWalletOrPaymentUpdate);

@@ -1898,6 +1898,11 @@ export function QeegStudioPanel({
   const [csvSamplingRateMode, setCsvSamplingRateMode] = useState<'AUTO' | 'MANUAL'>('AUTO');
   const [csvSamplingRate, setCsvSamplingRate] = useState<number>(500);
   const [csvCategory, setCsvCategory] = useState<ClinicalCategory>('VASCULAR_STROKE');
+  const [csvClientTruncation, setCsvClientTruncation] = useState<{
+    originalChars: number;
+    analyzedChars: number;
+    filename: string;
+  } | null>(null);
 
   const [analysis, setAnalysis] = useState<QeegAnalysisResponse | null>(null);
   const [analysisError, setAnalysisError] = useState<string | null>(null);
@@ -1941,7 +1946,7 @@ export function QeegStudioPanel({
   const [saveLabel, setSaveLabel] = useState<NeuralLabel>('ISCHEMIC_STROKE');
   const [saveSplit, setSaveSplit] = useState<DatasetSplit>('TRAIN');
   const [saveNote, setSaveNote] = useState('');
-  const [deidentifiedConfirmed, setDeidentifiedConfirmed] = useState(true);
+  const [deidentifiedConfirmed, setDeidentifiedConfirmed] = useState(false);
   const [savedSampleId, setSavedSampleId] = useState<string | null>(null);
   const [savedDatasetId, setSavedDatasetId] = useState<string | null>(null);
   const [saveFeedback, setSaveFeedback] = useState<{
@@ -2041,6 +2046,7 @@ export function QeegStudioPanel({
     onSuccess: (res) => {
       setAnalysis(res);
       setAnalysisError(null);
+      setCsvClientTruncation(null);
       setSavedSampleId(null);
       setSavedDatasetId(null);
       setSharedDoctorUsernames([]);
@@ -2054,7 +2060,7 @@ export function QeegStudioPanel({
       setSaveCategory(res.clinicalCategory);
       setSaveLabel(res.classificationLabel);
       setSaveNote('');
-      setDeidentifiedConfirmed(true);
+      setDeidentifiedConfirmed(false);
     },
     onError: (err) => {
       setAnalysisError(errorMessage(err));
@@ -2108,7 +2114,7 @@ export function QeegStudioPanel({
       setSaveCategory(res.clinicalCategory);
       setSaveLabel(res.classificationLabel);
       setSaveNote('');
-      setDeidentifiedConfirmed(true);
+      setDeidentifiedConfirmed(false);
     },
     onError: (err) => {
       setAnalysisError(errorMessage(err));
@@ -2133,6 +2139,8 @@ export function QeegStudioPanel({
           confirmedPhysicianSummary ||
           'Bản ghi QEEG chờ bác sĩ xác nhận nhận định.',
         deidentifiedConfirmed,
+        engineSource: analysis.engineSource,
+        featureSchemaVersion: analysis.featureSchemaVersion,
         analysis,
       });
     },
@@ -2173,7 +2181,12 @@ export function QeegStudioPanel({
           const isAlert = sample.bsi >= 0.22 || sample.dar >= 3.2 || sample.tpaLockoutTriggered;
           const hydrated: QeegAnalysisResponse = {
             status: 'SUCCESS',
-            engineSource: 'ts_dsp_fallback',
+            engineSource:
+              sample.engineSource === 'python_qeeg_service' ||
+              sample.engineSource === 'ts_dsp_fallback'
+                ? sample.engineSource
+                : 'ts_dsp_fallback',
+            featureSchemaVersion: sample.featureSchemaVersion,
             caseId: `sample_${sample.id.slice(0, 8)}`,
             caseName: `Hồ sơ bệnh nhân · ${sample.subjectCode}`,
             clinicalCategory: sample.clinicalCategory,
@@ -2243,6 +2256,7 @@ export function QeegStudioPanel({
           setSavedSampleId(sample.id);
           setSavedDatasetId(sample.datasetId ?? null);
           setSaveSubjectCode(sample.subjectCode);
+          setDeidentifiedConfirmed(false);
           setSaveFeedback({
             tone: 'success',
             text: `Đang mở bản ghi sóng não bệnh nhân ${sample.subjectCode} từ ca tư vấn để bác sĩ đọc trực tiếp.`,
@@ -2363,7 +2377,26 @@ export function QeegStudioPanel({
     const file = e.target.files?.[0];
     if (!file) return;
     const text = await file.text();
-    const sliced = text.slice(0, 350_000);
+    if (!text.trim()) {
+      setAnalysisError('Tệp CSV rỗng hoặc không có dữ liệu sóng não hợp lệ.');
+      setCsvClientTruncation(null);
+      e.target.value = '';
+      return;
+    }
+    const MAX_CSV_CHARS = 350_000;
+    let sliced = text;
+    if (text.length > MAX_CSV_CHARS) {
+      const candidate = text.slice(0, MAX_CSV_CHARS);
+      const lastNewline = candidate.lastIndexOf('\n');
+      sliced = lastNewline > 0 ? candidate.slice(0, lastNewline).replace(/\r$/, '') : candidate;
+      setCsvClientTruncation({
+        originalChars: text.length,
+        analyzedChars: sliced.length,
+        filename: file.name,
+      });
+    } else {
+      setCsvClientTruncation(null);
+    }
     setCsvFilename(file.name);
     setCsvText(sliced);
     setSourceMode('csv');
@@ -2860,6 +2893,11 @@ export function QeegStudioPanel({
       if (savedDatasetId && savedSampleId) {
         return { datasetId: savedDatasetId, sampleId: savedSampleId };
       }
+      if (!deidentifiedConfirmed) {
+        throw new Error(
+          'Vui lòng tích xác nhận bản ghi đã ẩn danh thông tin cá nhân ở mục "Gửi bác sĩ xem" trước khi lưu hoặc gửi.',
+        );
+      }
       const friendlyTitle =
         sourceMode === 'csv' && csvFilename
           ? `Bản đo sóng não · ${csvFilename}`
@@ -2874,7 +2912,9 @@ export function QeegStudioPanel({
         clinicalNote:
           patientNote.trim() ||
           'Bản đo sóng não cá nhân — người dùng lưu để theo dõi hoặc gửi bác sĩ xem.',
-        deidentifiedConfirmed: true,
+        deidentifiedConfirmed,
+        engineSource: analysis.engineSource,
+        featureSchemaVersion: analysis.featureSchemaVersion,
         analysis,
       });
 
@@ -2890,6 +2930,7 @@ export function QeegStudioPanel({
       analysis,
       savedDatasetId,
       savedSampleId,
+      deidentifiedConfirmed,
       sourceMode,
       csvFilename,
       saveSubjectCode,
@@ -3004,6 +3045,9 @@ export function QeegStudioPanel({
             sharingDoctorBusy={sharingDoctorBusy}
             sharedDoctorUsernames={sharedDoctorUsernames}
             feedback={saveFeedback}
+            csvClientTruncation={csvClientTruncation}
+            deidentifiedConfirmed={deidentifiedConfirmed}
+            onDeidentifiedConfirmedChange={setDeidentifiedConfirmed}
             onTriggerCsvUpload={() => document.getElementById('qeeg-csv-upload')?.click()}
             onSelectCase={handleSelectCase}
             onSaveSimple={(note) => {
@@ -3359,6 +3403,26 @@ export function QeegStudioPanel({
                       <span className="text-amber-800 font-medium">Dữ liệu mô phỏng</span>
                     </>
                   )}
+                  {analysis.engineSource && (
+                    <>
+                      <span className="text-[#9CA3AF]" aria-hidden>
+                        ·
+                      </span>
+                      <span
+                        title={`Schema đặc trưng: ${analysis.featureSchemaVersion || 'Chưa rõ'}`}
+                        className={cn(
+                          'inline-flex items-center rounded border px-1.5 py-0.2 text-[10px] font-medium',
+                          analysis.engineSource === 'ts_dsp_fallback'
+                            ? 'border-amber-200 bg-amber-50 text-amber-900'
+                            : 'border-emerald-200 bg-emerald-50 text-emerald-800',
+                        )}
+                      >
+                        {analysis.engineSource === 'ts_dsp_fallback'
+                          ? 'TypeScript Fallback (không dùng mô hình Python ML)'
+                          : 'Python qEEG Engine'}
+                      </span>
+                    </>
+                  )}
                 </div>
 
                 <button
@@ -3653,6 +3717,72 @@ export function QeegStudioPanel({
               </span>
             </div>
           )}
+
+          {sourceMode === 'csv' && csvClientTruncation && (
+            <div
+              role="status"
+              className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 flex items-start gap-2 text-xs text-amber-950"
+            >
+              <AlertTriangle className="size-4 text-amber-700 shrink-0 mt-0.5" aria-hidden />
+              <span>
+                <strong>Giới hạn kích thước tải lên trình duyệt:</strong> Tệp{' '}
+                <span className="font-mono">{csvClientTruncation.filename}</span> (
+                {csvClientTruncation.originalChars.toLocaleString('vi-VN')} ký tự) vượt ngưỡng 350.000 ký tự nên đã được cắt gọn tại ranh giới dòng hoàn chỉnh còn{' '}
+                {csvClientTruncation.analyzedChars.toLocaleString('vi-VN')} ký tự trước khi tải lên.
+              </span>
+            </div>
+          )}
+
+          {analysis.dataIntegrity &&
+            (analysis.dataIntegrity.isTruncated ||
+              analysis.dataIntegrity.missingValueCount > 0 ||
+              analysis.dataIntegrity.invalidTimestampCount > 0) && (
+              <div
+                role="status"
+                className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 flex items-start gap-2 text-xs text-amber-950"
+              >
+                <AlertTriangle className="size-4 text-amber-700 shrink-0 mt-0.5" aria-hidden />
+                <span>
+                  {analysis.dataIntegrity.isTruncated ? (
+                    <>
+                      <strong>
+                        Dữ liệu phân tích bị cắt bởi{' '}
+                        {analysis.dataIntegrity.limitType === 'DURATION_LIMIT'
+                          ? 'giới hạn thời lượng'
+                          : 'giới hạn số dòng máy chủ'}
+                        :
+                      </strong>{' '}
+                      đã phân tích {analysis.dataIntegrity.analyzedRowCount.toLocaleString('vi-VN')} /{' '}
+                      {analysis.dataIntegrity.originalRowCount.toLocaleString('vi-VN')} dòng (tối đa{' '}
+                      {analysis.dataIntegrity.maxSupportedRows.toLocaleString('vi-VN')} dòng).
+                      {analysis.dataIntegrity.truncationReason
+                        ? ` ${analysis.dataIntegrity.truncationReason}`
+                        : ''}
+                    </>
+                  ) : (
+                    <strong>Lưu ý toàn vẹn dữ liệu CSV:</strong>
+                  )}
+                  {analysis.dataIntegrity.missingValueCount > 0 &&
+                    ` · Phát hiện ${analysis.dataIntegrity.missingValueCount} giá trị thiếu (NaN/trống).`}
+                  {analysis.dataIntegrity.invalidTimestampCount > 0 &&
+                    ` · ${analysis.dataIntegrity.invalidTimestampCount} timestamp không hợp lệ.`}
+                </span>
+              </div>
+            )}
+
+          {analysis.channelMapping?.droppedChannels &&
+            analysis.channelMapping.droppedChannels.length > 0 && (
+              <div
+                role="status"
+                className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 flex items-start gap-2 text-xs text-amber-950"
+              >
+                <AlertTriangle className="size-4 text-amber-700 shrink-0 mt-0.5" aria-hidden />
+                <span>
+                  Kênh vật lý không đưa vào phân tích 6 kênh:{' '}
+                  <strong>{analysis.channelMapping.droppedChannels.join(', ')}</strong> (không bị giả lập hay xóa âm thầm).
+                </span>
+              </div>
+            )}
 
           {/* ================================================================= */}
           {/* KHU VỰC 1: Tổng quan bản ghi (Record Overview & Signal Quality)    */}
@@ -4828,16 +4958,18 @@ export function QeegStudioPanel({
 
               <label
                 htmlFor="save-qeeg-deid"
-                className="inline-flex items-center gap-2 font-medium text-[#262624] cursor-pointer pt-1"
+                className="inline-flex items-start gap-2 font-medium text-[#262624] cursor-pointer pt-1"
               >
                 <input
                   id="save-qeeg-deid"
                   type="checkbox"
                   checked={deidentifiedConfirmed}
                   onChange={(e) => setDeidentifiedConfirmed(e.target.checked)}
-                  className="size-4 rounded border-[#DCE6DF] accent-[#16A34A] text-[#16A34A]"
+                  className="mt-0.5 size-4 rounded border-[#DCE6DF] accent-[#16A34A] text-[#16A34A] shrink-0"
                 />
-                <span>Xác nhận dữ liệu đã ẩn danh thông tin cá nhân</span>
+                <span>
+                  Tôi xác nhận dữ liệu đã ẩn danh thông tin cá nhân (đây là cam kết của người dùng, hệ thống không tự động xóa dữ liệu định danh PHI)
+                </span>
               </label>
 
               <div className="flex items-center justify-end gap-2 pt-3 border-t border-[#DCE6DF]">

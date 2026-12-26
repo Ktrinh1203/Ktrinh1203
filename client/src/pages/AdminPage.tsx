@@ -27,7 +27,7 @@ import {
   ChevronUp,
 } from 'lucide-react';
 import { adminApi, adminRewardsApi } from '../api/endpoints';
-import { Avatar, Button, Card, EmptyState, Input, Spinner, Textarea } from '../components/ui';
+import { Alert, Avatar, Button, Card, EmptyState, Input, Spinner, Textarea } from '../components/ui';
 import { ProfessionalBadge } from '../components/user/ProfessionalBadge';
 import { errorMessage } from '../api/client';
 import { useAuth } from '../features/auth/AuthContext';
@@ -662,7 +662,13 @@ export function AdminPage() {
   const [fulfillInfo, setFulfillInfo] = useState<string>('');
 
   // 1. Verifications Query
-  const { data: dossierData, isLoading: loadingDossiers } = useQuery({
+  const {
+    data: dossierData,
+    isLoading: loadingDossiers,
+    isError: isDossiersError,
+    error: dossiersError,
+    refetch: refetchDossiers,
+  } = useQuery({
     queryKey: ['admin-verification-requests', statusFilter],
     queryFn: () =>
       adminApi.getVerificationRequests(statusFilter ? { status: statusFilter } : undefined),
@@ -670,7 +676,13 @@ export function AdminPage() {
   });
 
   // 2. Contributions Query
-  const { data: contribData, isLoading: loadingContribs } = useQuery({
+  const {
+    data: contribData,
+    isLoading: loadingContribs,
+    isError: isContribsError,
+    error: contribsError,
+    refetch: refetchContribs,
+  } = useQuery({
     queryKey: ['admin-contributions', contribStatusFilter],
     queryFn: () =>
       adminRewardsApi.getContributions(contribStatusFilter ? { status: contribStatusFilter } : undefined),
@@ -684,27 +696,51 @@ export function AdminPage() {
     enabled: activeTab === 'rewards' || activeTab === 'contributions' || activeTab === 'wallets',
   });
 
-  const { data: catalogData, isLoading: loadingCatalog } = useQuery({
+  const {
+    data: catalogData,
+    isLoading: loadingCatalog,
+    isError: isCatalogError,
+    error: catalogError,
+    refetch: refetchCatalog,
+  } = useQuery({
     queryKey: ['admin-rewards-catalog'],
     queryFn: () => adminRewardsApi.getCatalog(),
     enabled: activeTab === 'rewards',
   });
 
-  const { data: redemptionsData, isLoading: loadingRedemptions } = useQuery({
+  const {
+    data: redemptionsData,
+    isLoading: loadingRedemptions,
+    isError: isRedemptionsError,
+    error: redemptionsError,
+    refetch: refetchRedemptions,
+  } = useQuery({
     queryKey: ['admin-rewards-redemptions'],
     queryFn: () => adminRewardsApi.getRedemptions(),
     enabled: activeTab === 'rewards',
   });
 
   // 4. Wallets Query
-  const { data: walletsData, isLoading: loadingWallets } = useQuery({
+  const {
+    data: walletsData,
+    isLoading: loadingWallets,
+    isError: isWalletsError,
+    error: walletsError,
+    refetch: refetchWallets,
+  } = useQuery({
     queryKey: ['admin-wallets', walletSearch],
     queryFn: () => adminRewardsApi.getWallets(walletSearch || undefined),
     enabled: activeTab === 'wallets',
   });
 
   // 5. Reports Query
-  const { data: reportsData, isLoading: loadingReports } = useQuery({
+  const {
+    data: reportsData,
+    isLoading: loadingReports,
+    isError: isReportsError,
+    error: reportsError,
+    refetch: refetchReports,
+  } = useQuery({
     queryKey: ['admin-reports'],
     queryFn: () => adminApi.getReports('OPEN'),
     enabled: activeTab === 'reports',
@@ -1017,9 +1053,19 @@ export function AdminPage() {
       {/* TAB 1: VERIFICATIONS (EXISTING DOSSIER) */}
       {activeTab === 'verifications' && (
         <div className="space-y-4">
-          {loadingDossiers ? (
+          {isDossiersError && (
+            <Alert tone="error">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span>Không thể tải hồ sơ thẩm định: {errorMessage(dossiersError)}</span>
+                <Button type="button" size="xs" variant="outline" onClick={() => void refetchDossiers()}>
+                  Thử lại
+                </Button>
+              </div>
+            </Alert>
+          )}
+          {loadingDossiers && requests.length === 0 ? (
             <Spinner label="Đang tải hồ sơ thẩm định và dữ liệu OCR..." />
-          ) : requests.length === 0 ? (
+          ) : !loadingDossiers && !isDossiersError && requests.length === 0 ? (
             <Card>
               <EmptyState
                 icon={<ShieldCheck className="size-6" />}
@@ -1028,6 +1074,7 @@ export function AdminPage() {
               />
             </Card>
           ) : (
+            requests.length > 0 &&
             requests.map((req) => (
               <DossierCard
                 key={req.id}
@@ -1044,9 +1091,19 @@ export function AdminPage() {
       {/* TAB 2: CONTRIBUTIONS REVIEW QUEUE */}
       {activeTab === 'contributions' && (
         <div className="space-y-4">
-          {loadingContribs ? (
+          {isContribsError && (
+            <Alert tone="error">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span>Không thể tải danh sách bài đóng góp: {errorMessage(contribsError)}</span>
+                <Button type="button" size="xs" variant="outline" onClick={() => void refetchContribs()}>
+                  Thử lại
+                </Button>
+              </div>
+            </Alert>
+          )}
+          {loadingContribs && contributions.length === 0 ? (
             <Spinner label="Đang tải danh sách bài nộp đóng góp..." />
-          ) : contributions.length === 0 ? (
+          ) : !loadingContribs && !isContribsError && contributions.length === 0 ? (
             <Card>
               <EmptyState
                 icon={<Award className="size-6 text-brand-600" />}
@@ -1055,6 +1112,7 @@ export function AdminPage() {
               />
             </Card>
           ) : (
+            contributions.length > 0 &&
             contributions.map((contrib) => {
               const isSelf = contrib.userId === user?.id;
               const catConfig = CONTRIBUTION_CATEGORY_LABELS[contrib.category];
@@ -1152,13 +1210,24 @@ export function AdminPage() {
               </div>
             </div>
 
-            {loadingRedemptions ? (
+            {isRedemptionsError && (
+              <Alert tone="error">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span>Không thể tải yêu cầu đổi quà: {errorMessage(redemptionsError)}</span>
+                  <Button type="button" size="xs" variant="outline" onClick={() => void refetchRedemptions()}>
+                    Thử lại
+                  </Button>
+                </div>
+              </Alert>
+            )}
+            {loadingRedemptions && redemptions.length === 0 ? (
               <Spinner label="Đang tải yêu cầu đổi quà..." />
-            ) : redemptions.length === 0 ? (
+            ) : !loadingRedemptions && !isRedemptionsError && redemptions.length === 0 ? (
               <div className="p-6 text-center text-xs text-slate-400">Không có yêu cầu đổi thưởng nào cần xử lý.</div>
             ) : (
-              <div className="space-y-3">
-                {redemptions.map((redemption) => {
+              redemptions.length > 0 && (
+                <div className="space-y-3">
+                  {redemptions.map((redemption) => {
                   return (
                     <div key={redemption.id} className="p-4 rounded-xl border border-slate-200 bg-slate-50/60 text-xs space-y-2.5">
                       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1220,7 +1289,8 @@ export function AdminPage() {
                     </div>
                   );
                 })}
-              </div>
+                </div>
+              )
             )}
           </Card>
 
@@ -1236,38 +1306,56 @@ export function AdminPage() {
               </Button>
             </div>
 
-            {loadingCatalog ? (
+            {isCatalogError && (
+              <Alert tone="error">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span>Không thể tải danh mục phần thưởng: {errorMessage(catalogError)}</span>
+                  <Button type="button" size="xs" variant="outline" onClick={() => void refetchCatalog()}>
+                    Thử lại
+                  </Button>
+                </div>
+              </Alert>
+            )}
+            {loadingCatalog && catalog.length === 0 ? (
               <Spinner label="Đang tải danh mục..." />
+            ) : !loadingCatalog && !isCatalogError && catalog.length === 0 ? (
+              <EmptyState
+                icon={<Gift className="size-6 text-brand-600" />}
+                title="Chưa có phần thưởng nào trong danh mục"
+                description="Nhấn 'Thêm phần thưởng mới' để tạo gói quyền lợi đầu tiên cho thành viên quy đổi."
+              />
             ) : (
-              <div className="grid gap-3 sm:grid-cols-2">
-                {catalog.map((item) => (
-                  <div key={item.id} className="p-3.5 rounded-xl border border-slate-200 bg-white text-xs flex flex-col justify-between space-y-2">
-                    <div className="space-y-1">
-                      <div className="flex items-center justify-between">
-                        <span className="font-bold text-brand-700 bg-brand-50 px-2 py-0.5 rounded border border-brand-200">
-                          {item.creditCost} Credit
-                        </span>
-                        <span className={`font-bold px-2 py-0.5 rounded text-[10px] ${item.isActive ? 'bg-emerald-50 text-emerald-800' : 'bg-slate-100 text-slate-500'}`}>
-                          {item.isActive ? 'ĐANG MỞ' : 'TẠM KHÓA'}
-                        </span>
+              catalog.length > 0 && (
+                <div className="grid gap-3 sm:grid-cols-2">
+                  {catalog.map((item) => (
+                    <div key={item.id} className="p-3.5 rounded-xl border border-slate-200 bg-white text-xs flex flex-col justify-between space-y-2">
+                      <div className="space-y-1">
+                        <div className="flex items-center justify-between">
+                          <span className="font-bold text-brand-700 bg-brand-50 px-2 py-0.5 rounded border border-brand-200">
+                            {item.creditCost} Credit
+                          </span>
+                          <span className={`font-bold px-2 py-0.5 rounded text-[10px] ${item.isActive ? 'bg-emerald-50 text-emerald-800' : 'bg-slate-100 text-slate-500'}`}>
+                            {item.isActive ? 'ĐANG MỞ' : 'TẠM KHÓA'}
+                          </span>
+                        </div>
+                        <h4 className="font-bold text-slate-900">{item.name}</h4>
+                        <p className="text-slate-500 line-clamp-2">{item.description}</p>
                       </div>
-                      <h4 className="font-bold text-slate-900">{item.name}</h4>
-                      <p className="text-slate-500 line-clamp-2">{item.description}</p>
-                    </div>
 
-                    <div className="pt-2 border-t border-slate-100 flex items-center justify-between">
-                      <span className="text-slate-400 text-[11px]">Đã đổi: {item.redeemedCount} lượt</span>
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        onClick={() => toggleRewardMutation.mutate({ id: item.id, isActive: !item.isActive })}
-                      >
-                        {item.isActive ? 'Tạm khóa' : 'Kích hoạt lại'}
-                      </Button>
+                      <div className="pt-2 border-t border-slate-100 flex items-center justify-between">
+                        <span className="text-slate-400 text-[11px]">Đã đổi: {item.redeemedCount} lượt</span>
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          onClick={() => toggleRewardMutation.mutate({ id: item.id, isActive: !item.isActive })}
+                        >
+                          {item.isActive ? 'Tạm khóa' : 'Kích hoạt lại'}
+                        </Button>
+                      </div>
                     </div>
-                  </div>
-                ))}
-              </div>
+                  ))}
+                </div>
+              )
             )}
           </Card>
         </div>
@@ -1290,12 +1378,23 @@ export function AdminPage() {
             </div>
           </div>
 
-          {loadingWallets ? (
+          {isWalletsError && (
+            <Alert tone="error">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span>Không thể tải danh sách ví: {errorMessage(walletsError)}</span>
+                <Button type="button" size="xs" variant="outline" onClick={() => void refetchWallets()}>
+                  Thử lại
+                </Button>
+              </div>
+            </Alert>
+          )}
+          {loadingWallets && wallets.length === 0 ? (
             <Spinner label="Đang tải danh sách ví..." />
-          ) : wallets.length === 0 ? (
+          ) : !loadingWallets && !isWalletsError && wallets.length === 0 ? (
             <div className="p-8 text-center text-xs text-slate-400">Không tìm thấy ví thành viên nào.</div>
           ) : (
-            <div className="overflow-x-auto">
+            wallets.length > 0 && (
+              <div className="overflow-x-auto">
               <table className="w-full text-left text-xs">
                 <thead className="bg-slate-50 text-slate-500 border-b border-slate-200">
                   <tr>
@@ -1346,7 +1445,8 @@ export function AdminPage() {
                   ))}
                 </tbody>
               </table>
-            </div>
+              </div>
+            )
           )}
         </Card>
       )}
@@ -1354,9 +1454,19 @@ export function AdminPage() {
       {/* TAB 5: REPORTS (EXISTING) */}
       {activeTab === 'reports' && (
         <div className="space-y-4">
-          {loadingReports ? (
+          {isReportsError && (
+            <Alert tone="error">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span>Không thể tải báo cáo vi phạm: {errorMessage(reportsError)}</span>
+                <Button type="button" size="xs" variant="outline" onClick={() => void refetchReports()}>
+                  Thử lại
+                </Button>
+              </div>
+            </Alert>
+          )}
+          {loadingReports && reports.length === 0 ? (
             <Spinner label="Đang tải báo cáo..." />
-          ) : reports.length === 0 ? (
+          ) : !loadingReports && !isReportsError && reports.length === 0 ? (
             <Card>
               <EmptyState
                 icon={<Check className="size-6 text-emerald-600" />}
@@ -1365,6 +1475,7 @@ export function AdminPage() {
               />
             </Card>
           ) : (
+            reports.length > 0 &&
             reports.map((r) => (
               <Card key={r.id} className="p-5 space-y-3">
                 <div className="flex items-center justify-between text-xs">

@@ -1,5 +1,6 @@
 import request from 'supertest';
 import { afterAll, beforeEach, describe, expect, it } from 'vitest';
+import { env } from '../src/config/env.js';
 import { prisma } from '../src/lib/prisma.js';
 import { getApp, makeAdmin, registerUser, resetDatabase, type TestClient } from './helpers.js';
 
@@ -71,16 +72,24 @@ describe('Unified qEEG Workstation, Neural DB & 4 Startup Pillars', () => {
     expect(healthRes.body.categories).toEqual(
       expect.arrayContaining(['VASCULAR_STROKE', 'EPILEPSY_ICU', 'SLEEP_COGNITIVE', 'HARDWARE_BCI']),
     );
+    expect(healthRes.body.concurrency).toBeUndefined();
 
-    const casesRes = await request(app).get('/api/qeeg/cases').expect(200);
+    // Unauthenticated compute endpoints must be rejected with 401
+    await request(app)
+      .post('/api/qeeg/analyze-csv')
+      .send({ filename: 'unauth.csv', csvText: generateSyntheticEegCsv(300, 250) })
+      .expect(401);
+
+    const user = await registerUser({ username: 'qeeg_user' });
+
+    const casesRes = await user.get('/api/qeeg/cases').expect(200);
     expect(casesRes.body.cases.length).toBeGreaterThanOrEqual(6);
     const categories = new Set(casesRes.body.cases.map((c: any) => c.clinicalCategory));
     expect(categories.size).toBe(4);
 
     // 3. Analyze cases (Ischemia, ICH lockout, Healthy Control)
-    const ichRes = await request(app)
-      .post('/api/qeeg/analyze-case')
-      .send({ caseId: 'case_ich_hemorrhage', timeWindowSec: 6, notch50Hz: true })
+    const ichRes = await user
+      .post('/api/qeeg/analyze-case', { caseId: 'case_ich_hemorrhage', timeWindowSec: 6, notch50Hz: true })
       .expect(200);
     expect(ichRes.body.status).toBe('SUCCESS');
     expect(ichRes.body.classificationLabel).toBe('HEMORRHAGIC_STROKE');
@@ -95,9 +104,8 @@ describe('Unified qEEG Workstation, Neural DB & 4 Startup Pillars', () => {
     expect(ichRes.body.psdCurve).toBeDefined();
     expect(ichRes.body.modelMetadata?.isCalibratedProbability).toBe(false);
 
-    const ischemiaRes = await request(app)
-      .post('/api/qeeg/analyze-case')
-      .send({ caseId: 'case_ischemia_lvo', timeWindowSec: 6 })
+    const ischemiaRes = await user
+      .post('/api/qeeg/analyze-case', { caseId: 'case_ischemia_lvo', timeWindowSec: 6 })
       .expect(200);
     expect(ischemiaRes.body.classificationLabel).toBe('ISCHEMIC_STROKE');
     expect(ischemiaRes.body.trafficLight).toBe('red');
@@ -105,9 +113,8 @@ describe('Unified qEEG Workstation, Neural DB & 4 Startup Pillars', () => {
     expect(ischemiaRes.body.biomarkers.meanDar).toBeGreaterThanOrEqual(3.0);
     expect(ischemiaRes.body.biomarkers.meanBsi).toBeGreaterThanOrEqual(0.2);
 
-    const healthyRes = await request(app)
-      .post('/api/qeeg/analyze-case')
-      .send({ caseId: 'case_healthy_alpha', timeWindowSec: 6 })
+    const healthyRes = await user
+      .post('/api/qeeg/analyze-case', { caseId: 'case_healthy_alpha', timeWindowSec: 6 })
       .expect(200);
     expect(healthyRes.body.classificationLabel).toBe('CONTROL');
     expect(healthyRes.body.trafficLight).toBe('green');
@@ -115,9 +122,8 @@ describe('Unified qEEG Workstation, Neural DB & 4 Startup Pillars', () => {
     expect(healthyRes.body.biomarkers.alphaPeakHz).toBeLessThanOrEqual(13);
 
     // 4. Analyze uploaded CSV (plus dynamic timestamp sampling rate & quality suppression checks)
-    const csvRes = await request(app)
-      .post('/api/qeeg/analyze-csv')
-      .send({
+    const csvRes = await user
+      .post('/api/qeeg/analyze-csv', {
         filename: 'test_alpha_250hz.csv',
         csvText: generateSyntheticEegCsv(300, 250),
         samplingRateHz: 250,
@@ -137,9 +143,8 @@ describe('Unified qEEG Workstation, Neural DB & 4 Startup Pillars', () => {
       const a = (14 * Math.sin(2 * Math.PI * 10 * t)).toFixed(3);
       timedLines.push(`${t.toFixed(5)},${a},${a},${a},${a},${a},${a}`);
     }
-    const timedRes = await request(app)
-      .post('/api/qeeg/analyze-csv')
-      .send({
+    const timedRes = await user
+      .post('/api/qeeg/analyze-csv', {
         filename: 'timed_200hz.csv',
         csvText: timedLines.join('\n'),
         clinicalCategory: 'HARDWARE_BCI',
@@ -157,8 +162,10 @@ describe('Unified qEEG Workstation, Neural DB & 4 Startup Pillars', () => {
       const c4 = (20 * Math.sin(2 * Math.PI * 10 * t + 1.4)).toFixed(4);
       timed256Lines.push(`${t.toFixed(6)},${f3},${f4},${c3},${c4}`);
     }
+    // Verify Node-RED ingest secret forwarding on qEEG analyze-csv
     const timed256Res = await request(app)
       .post('/api/qeeg/analyze-csv')
+      .set('x-nodered-secret', env.NODERED_INGEST_SECRET)
       .send({
         filename: 'timed_256hz.csv',
         csvText: timed256Lines.join('\n'),
@@ -177,9 +184,8 @@ describe('Unified qEEG Workstation, Neural DB & 4 Startup Pillars', () => {
       const sat = i % 40 < 20 ? 650 : -650;
       badLines.push(`${t.toFixed(6)},0,0,0,${sat},${sat},${sat}`);
     }
-    const badRes = await request(app)
-      .post('/api/qeeg/analyze-csv')
-      .send({ filename: 'bad_3drop_3sat.csv', csvText: badLines.join('\n') })
+    const badRes = await user
+      .post('/api/qeeg/analyze-csv', { filename: 'bad_3drop_3sat.csv', csvText: badLines.join('\n') })
       .expect(200);
     expect(badRes.body.signalQuality.aiSuppressedByQuality).toBe(true);
     expect(badRes.body.biomarkers.meanDar).toBe(0);
@@ -190,22 +196,20 @@ describe('Unified qEEG Workstation, Neural DB & 4 Startup Pillars', () => {
 
     // Flatline trace triggers aiSuppressedByQuality = true & confidence <= 0.35
     const flatLines = ['F3,F4,C3,C4,O1,O2', ...Array.from({ length: 500 }, () => '0,0,0,0,0,0')];
-    const flatRes = await request(app)
-      .post('/api/qeeg/analyze-csv')
-      .send({ filename: 'flat.csv', csvText: flatLines.join('\n'), samplingRateHz: 250 })
+    const flatRes = await user
+      .post('/api/qeeg/analyze-csv', { filename: 'flat.csv', csvText: flatLines.join('\n'), samplingRateHz: 250 })
       .expect(200);
     expect(flatRes.body.signalQuality.aiSuppressedByQuality).toBe(true);
     expect(flatRes.body.confidence).toBeLessThanOrEqual(0.35);
 
     // Reject too-short CSV
-    await request(app)
-      .post('/api/qeeg/analyze-csv')
-      .send({ filename: 'bad.csv', csvText: 'F3,F4\n1,2\n3,4' })
+    await user
+      .post('/api/qeeg/analyze-csv', { filename: 'bad.csv', csvText: 'F3,F4\n1,2\n3,4' })
       .expect(400);
 
     // 5. PDF export fallback produces valid %PDF binary and rejects unknown/CSV caseId with 404
-    await request(app).get('/api/qeeg/export-pdf-summary?caseId=csv:unknown.csv').expect(404);
-    const pdfRes = await request(app)
+    await user.get('/api/qeeg/export-pdf-summary?caseId=csv:unknown.csv').expect(404);
+    const pdfRes = await user
       .get('/api/qeeg/export-pdf-summary?caseId=case_ich_hemorrhage')
       .buffer(true)
       .parse((res, cb) => {
@@ -231,7 +235,6 @@ describe('Unified qEEG Workstation, Neural DB & 4 Startup Pillars', () => {
       })
       .expect(401);
 
-    const user = await registerUser({ username: 'qeeg_user' });
     await user
       .post('/api/qeeg/save-to-platform', {
         title: 'Missing deidentification',
@@ -275,9 +278,8 @@ describe('Unified qEEG Workstation, Neural DB & 4 Startup Pillars', () => {
     const general = await registerUser({ username: 'gen_neural' });
 
     const analysis = (
-      await request(getApp())
-        .post('/api/qeeg/analyze-case')
-        .send({ caseId: 'case_epilepsy_temporal' })
+      await doctor
+        .post('/api/qeeg/analyze-case', { caseId: 'case_epilepsy_temporal' })
         .expect(200)
     ).body;
 
@@ -361,18 +363,22 @@ describe('Unified qEEG Workstation, Neural DB & 4 Startup Pillars', () => {
     const verifiedOnly = await doctor.get('/api/neural-db/samples?verifiedOnly=true').expect(200);
     expect(verifiedOnly.body.samples).toHaveLength(1);
 
-    // Export CSV & JSONL with numeric class label 0..4
+    // Phase 5D-C2.1: Export CSV & JSONL enforce fail-closed eligibility (sample lacks engineSource/featureSchemaVersion & AI_TRAINING consent)
     const csvExport = await doctor.get('/api/neural-db/export?format=csv').expect(200);
     expect(csvExport.headers['content-type']).toContain('text/csv');
+    expect(csvExport.headers['x-neurolink-eligibility-enforced']).toBe('true');
+    expect(csvExport.headers['x-neurolink-eligible-count']).toBe('0');
+    expect(csvExport.headers['x-neurolink-excluded-count']).toBe('1');
     const csvLines = csvExport.text.trim().split('\n');
+    expect(csvLines).toHaveLength(1);
     expect(csvLines[0]).toContain('sample_id,subject_code,clinical_category,ground_truth_label,label_id');
     expect(csvLines[0]).toContain('f79');
-    expect(csvLines[1]).toContain('EPILEPTIFORM_SLOWING,3,TEST,true');
 
     const jsonlExport = await doctor.get('/api/neural-db/export?format=jsonl').expect(200);
-    const parsedLine = JSON.parse(jsonlExport.text.trim().split('\n')[0]!);
-    expect(parsedLine.labelId).toBe(3);
-    expect(parsedLine.featureVector).toHaveLength(80);
+    expect(jsonlExport.headers['x-neurolink-eligibility-enforced']).toBe('true');
+    expect(jsonlExport.headers['x-neurolink-eligible-count']).toBe('0');
+    expect(jsonlExport.headers['x-neurolink-excluded-count']).toBe('1');
+    expect(jsonlExport.text.trim()).toBe('');
   });
 
   it('auto-grants +250 STARTER_GRANT promoCredits on register and makes /api/rewards/claim-onboarding-grant idempotent', async () => {
@@ -425,9 +431,8 @@ describe('Unified qEEG Workstation, Neural DB & 4 Startup Pillars', () => {
 
     // Attach high-DAR/BSI sample -> auto urgentRedFlag = true
     const strokeAnalysis = (
-      await request(getApp())
-        .post('/api/qeeg/analyze-case')
-        .send({ caseId: 'case_ischemia_lvo' })
+      await requester
+        .post('/api/qeeg/analyze-case', { caseId: 'case_ischemia_lvo' })
         .expect(200)
     ).body;
 

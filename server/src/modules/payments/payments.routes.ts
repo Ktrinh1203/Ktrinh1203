@@ -1,7 +1,7 @@
 import { Router, type Request } from 'express';
 import { z } from 'zod';
 import { getAuth, requireAdmin, requireAuth } from '../../middleware/auth.js';
-import { financialLimiter } from '../../middleware/rateLimit.js';
+import { financialLimiter, webhookLimiter } from '../../middleware/rateLimit.js';
 import {
   bankProfileSchema,
   createPayoutRequestSchema,
@@ -19,7 +19,7 @@ import * as paymentsService from './payments.service.js';
  */
 export const paymentsWebhookRouter = Router();
 
-paymentsWebhookRouter.post('/bank-transfer', async (req: Request, res) => {
+paymentsWebhookRouter.post('/bank-transfer', webhookLimiter, async (req: Request, res) => {
   const signature = req.header('x-payment-signature') ?? undefined;
   const rawBody = (req as Request & { rawBody?: string }).rawBody;
   const body =

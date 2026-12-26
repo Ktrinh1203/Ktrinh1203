@@ -122,7 +122,7 @@ export function ConsultationsPage() {
   const tabParam = searchParams.get('tab');
   const [activeScope, setActiveScope] = useState<'mine' | 'queue' | 'all'>(() => {
     if (tabParam === 'queue' && canAccessProfessionalMode) return 'queue';
-    if (tabParam === 'all') return 'all';
+    if (tabParam === 'all' && canAccessProfessionalMode) return 'all';
     if (tabParam === 'mine') return 'mine';
     return isProfessional && canAccessProfessionalMode ? 'queue' : 'mine';
   });
@@ -192,7 +192,9 @@ export function ConsultationsPage() {
       (!prev.isProfessional || !prev.canAccessProfessionalMode);
     const leftPro = !isProfessional && prev.isProfessional;
 
-    if (enteredPro && !searchParams.get('tab')) {
+    if (!canAccessProfessionalMode) {
+      setActiveScope((curr) => (curr === 'queue' || curr === 'all' ? 'mine' : curr));
+    } else if (enteredPro && !searchParams.get('tab')) {
       setActiveScope('queue');
     } else if (leftPro) {
       setActiveScope((curr) => (curr === 'queue' ? 'mine' : curr));
@@ -281,11 +283,14 @@ export function ConsultationsPage() {
     enabled: Boolean(user),
   });
 
+  const effectiveScope: 'mine' | 'queue' | 'all' =
+    !canAccessProfessionalMode && activeScope !== 'mine' ? 'mine' : activeScope;
+
   const ticketsQuery = useQuery({
-    queryKey: ['consultations', activeScope, categoryFilter, statusFilter],
+    queryKey: ['consultations', effectiveScope, categoryFilter, statusFilter],
     queryFn: () =>
       consultationsApi.list({
-        scope: activeScope,
+        scope: effectiveScope,
         clinicalCategory: categoryFilter !== 'ALL' ? categoryFilter : undefined,
         status: statusFilter !== 'ALL' ? statusFilter : undefined,
       }),
@@ -557,18 +562,20 @@ export function ConsultationsPage() {
             Của tôi
           </button>
 
-          <button
-            type="button"
-            onClick={() => setActiveScope('all')}
-            className={cn(
-              'border-b-2 pb-2.5 text-sm transition-colors whitespace-nowrap shrink-0',
-              activeScope === 'all'
-                ? 'border-[#16A34A] font-bold text-[#15803D]'
-                : 'border-transparent font-normal text-[#6E6D68] hover:text-[#15803D]',
-            )}
-          >
-            Tất cả
-          </button>
+          {canAccessProfessionalMode && (
+            <button
+              type="button"
+              onClick={() => setActiveScope('all')}
+              className={cn(
+                'border-b-2 pb-2.5 text-sm transition-colors whitespace-nowrap shrink-0',
+                activeScope === 'all'
+                  ? 'border-[#16A34A] font-bold text-[#15803D]'
+                  : 'border-transparent font-normal text-[#6E6D68] hover:text-[#15803D]',
+              )}
+            >
+              Tất cả
+            </button>
+          )}
         </div>
 
         <div className="flex flex-wrap items-center gap-2 text-xs pb-2.5">

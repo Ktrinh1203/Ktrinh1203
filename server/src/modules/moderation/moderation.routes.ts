@@ -1,5 +1,7 @@
 import { Router } from 'express';
 import { z } from 'zod';
+import { env } from '../../config/env.js';
+import { AppError } from '../../lib/errors.js';
 import { getAuth, requireAdmin, requireAuth } from '../../middleware/auth.js';
 import { createReportSchema, resolveReportSchema } from './moderation.schemas.js';
 import * as moderationService from './moderation.service.js';
@@ -40,9 +42,19 @@ adminRouter.get('/verifications', async (_req, res) => {
 });
 
 adminRouter.patch('/verifications/:id', async (req, res) => {
+  if (env.NODE_ENV === 'production') {
+    throw new AppError(
+      410,
+      'LEGACY_ENDPOINT_DISABLED',
+      'Legacy verification override endpoint is disabled in production. Use POST /api/admin/verifications/requests/:id/decision.',
+    );
+  }
   const auth = getAuth(req);
   const profileId = z.string().uuid().parse(req.params.id);
   const input = adminVerifyProfileSchema.parse(req.body);
-  const profile = await professionalService.adminVerifyProfile(profileId, auth.userId, input);
+  const profile = await professionalService.adminVerifyProfile(profileId, auth.userId, input, {
+    ipAddress: req.ip || req.socket?.remoteAddress || null,
+    userAgent: req.get('user-agent') || null,
+  });
   res.json({ profile });
 });

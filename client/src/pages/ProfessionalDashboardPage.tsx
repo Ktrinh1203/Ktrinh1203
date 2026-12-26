@@ -81,7 +81,7 @@ export function ProfessionalDashboardPage() {
   const [grantFeedback, setGrantFeedback] = useState<{ tone: 'success' | 'error'; text: string } | null>(null);
 
   const { data: walletData, isLoading: loadingWallet } = useQuery({
-    queryKey: ['rewards', 'wallet'],
+    queryKey: ['my-wallet'],
     queryFn: () => rewardsApi.getWallet(),
   });
 
@@ -119,7 +119,6 @@ export function ProfessionalDashboardPage() {
           ? `Đã kích hoạt +${res.amount} Credit Khởi đầu vào ví.`
           : 'Tài khoản đã nhận gói credit khởi đầu trước đó.',
       });
-      void queryClient.invalidateQueries({ queryKey: ['rewards', 'wallet'] });
       void queryClient.invalidateQueries({ queryKey: ['my-wallet'] });
     },
     onError: (err) => setGrantFeedback({ tone: 'error', text: errorMessage(err) }),

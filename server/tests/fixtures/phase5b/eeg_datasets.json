@@ -1,0 +1,134 @@
+[
+  {
+    "id": "rec-01",
+    "ownerId": "syn-owner-01",
+    "ownerUsername": "hoa_health",
+    "patientCode": "SYN-PAT-001",
+    "title": "Synthetic Fixture EEG Recording Alpha",
+    "date": "01/01/2026 08:00",
+    "duration": "15 phút 00 giây",
+    "samplingRate": "250 Hz",
+    "channelsCount": 8,
+    "montage": "10-20 Standard (8ch)",
+    "filter": "0.5-70 Hz, Notch 50 Hz",
+    "status": "ANALYZED",
+    "clinicalNote": "SYNTHETIC FIXTURE - Deterministic test EEG dataset Alpha. Zero real patient data.",
+    "consentedProfessionals": [
+      {
+        "userId": "syn-prof-01",
+        "username": "dr_minh",
+        "displayName": "BS. CKII Nguyễn Văn Minh",
+        "title": "BS. CKII Thần kinh",
+        "specialty": "Thần kinh học lâm sàng",
+        "grantedAt": "2026-01-01T08:05:00.000Z",
+        "scope": "CLINICAL_REVIEW",
+        "purpose": "SYNTHETIC FIXTURE - Clinical EEG review"
+      },
+      {
+        "userId": "syn-prof-02",
+        "username": "prof_lan",
+        "displayName": "PGS. TS. Trần Mai Lan",
+        "title": "PGS. TS. BCI",
+        "specialty": "Khoa học thần kinh tính toán",
+        "grantedAt": "2026-01-01T08:10:00.000Z",
+        "scope": "CLINICAL_REVIEW",
+        "purpose": "SYNTHETIC FIXTURE - Research consultation"
+      }
+    ],
+    "accessHistory": [
+      {
+        "id": "hist-syn-01",
+        "action": "DATASET_REGISTERED",
+        "actorUsername": "hoa_health",
+        "actorDisplayName": "Nguyễn Thanh Hoa",
+        "timestamp": "2026-01-01T08:00:00.000Z",
+        "note": "SYNTHETIC FIXTURE - Initial dataset registration"
+      },
+      {
+        "id": "hist-syn-02",
+        "action": "CONSENT_GRANTED",
+        "actorUsername": "hoa_health",
+        "actorDisplayName": "Nguyễn Thanh Hoa",
+        "targetProfessional": "BS. CKII Nguyễn Văn Minh (@dr_minh)",
+        "timestamp": "2026-01-01T08:05:00.000Z",
+        "note": "SYNTHETIC FIXTURE - Granted clinical review consent"
+      }
+    ]
+  },
+  {
+    "id": "rec-02",
+    "ownerId": "syn-owner-02",
+    "ownerUsername": "tuan_bme",
+    "patientCode": "SYN-PAT-002",
+    "title": "Synthetic Fixture EEG Recording Beta",
+    "date": "02/01/2026 09:30",
+    "duration": "20 phút 30 giây",
+    "samplingRate": "500 Hz",
+    "channelsCount": 16,
+    "montage": "10-20 Extended (16ch)",
+    "filter": "0.5-70 Hz, Notch 50 Hz",
+    "status": "REVIEW_PENDING",
+    "clinicalNote": "SYNTHETIC FIXTURE - Deterministic test EEG dataset Beta. Zero real patient data.",
+    "consentedProfessionals": [
+      {
+        "userId": "syn-prof-02",
+        "username": "prof_lan",
+        "displayName": "PGS. TS. Trần Mai Lan",
+        "title": "PGS. TS. BCI",
+        "specialty": "Khoa học thần kinh tính toán",
+        "grantedAt": "2026-01-02T09:35:00.000Z",
+        "scope": "CLINICAL_REVIEW",
+        "purpose": "SYNTHETIC FIXTURE - Research review"
+      }
+    ],
+    "accessHistory": [
+      {
+        "id": "hist-syn-03",
+        "action": "CONSENT_GRANTED",
+        "actorUsername": "tuan_bme",
+        "actorDisplayName": "Lê Quốc Tuấn",
+        "targetProfessional": "PGS. TS. Trần Mai Lan (@prof_lan)",
+        "timestamp": "2026-01-02T09:35:00.000Z",
+        "note": "SYNTHETIC FIXTURE - Granted review consent without genesis registration event"
+      }
+    ]
+  },
+  {
+    "id": "rec-03",
+    "ownerId": "syn-owner-01",
+    "ownerUsername": "hoa_health",
+    "patientCode": "SYN-PAT-003",
+    "title": "Synthetic Fixture EEG Recording Gamma",
+    "date": "03/01/2026 10:15",
+    "duration": "10 phút",
+    "samplingRate": "250 Hz",
+    "channelsCount": 8,
+    "montage": "10-20 Standard (8ch)",
+    "filter": "1.0-40 Hz, Notch 50 Hz",
+    "status": "RAW_RECORDING",
+    "clinicalNote": "SYNTHETIC FIXTURE - Deterministic test EEG dataset Gamma. Zero real patient data.",
+    "consentedProfessionals": [
+      {
+        "userId": "syn-prof-01",
+        "username": "dr_minh",
+        "displayName": "BS. CKII Nguyễn Văn Minh",
+        "title": "BS. CKII Thần kinh",
+        "specialty": "Thần kinh học lâm sàng",
+        "grantedAt": "2026-01-03T10:20:00.000Z",
+        "scope": "CLINICAL_REVIEW",
+        "purpose": "SYNTHETIC FIXTURE - Clinical EEG review"
+      }
+    ],
+    "accessHistory": [
+      {
+        "id": "hist-syn-04",
+        "action": "CONSENT_GRANTED",
+        "actorUsername": "hoa_health",
+        "actorDisplayName": "Nguyễn Thanh Hoa",
+        "targetProfessional": "BS. CKII Nguyễn Văn Minh (@dr_minh)",
+        "timestamp": "2026-01-03T10:20:00.000Z",
+        "note": "SYNTHETIC FIXTURE - Granted clinical review consent"
+      }
+    ]
+  }
+]

@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import { getAuth, requireAuth } from '../../middleware/auth.js';
+import { financialLimiter } from '../../middleware/rateLimit.js';
 import {
   createDataBankListingSchema,
   listDataBankQuerySchema,
@@ -32,7 +33,7 @@ databankRouter.post('/', async (req, res) => {
   res.status(201).json({ listing });
 });
 
-databankRouter.post('/:id/purchase', async (req, res) => {
+databankRouter.post('/:id/purchase', financialLimiter, async (req, res) => {
   const auth = getAuth(req);
   const listingId = z.string().uuid().parse(req.params.id);
   const result = await dataBankService.purchaseDataBankListing(auth.userId, listingId);

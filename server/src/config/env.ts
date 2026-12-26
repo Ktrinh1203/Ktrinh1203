@@ -1,5 +1,9 @@
 import { existsSync } from 'node:fs';
 import { z } from 'zod';
+import {
+  resolveStateStoreConfig,
+  type StateStoreBackend,
+} from '../modules/state-store/state-store.config.js';
 
 // Load server/.env (Node >= 20.12 built-in). Variables already present in
 // process.env (e.g. set by the test runner or the host) take precedence.
@@ -43,9 +47,19 @@ const envSchema = z.object({
   VIETQR_ACCOUNT_NO: z.string().default('0888999777'),
   VIETQR_ACCOUNT_NAME: z.string().default('CONG TY NEUROLINK VIET NAM'),
   VND_PER_CREDIT: z.coerce.number().int().positive().default(1000),
+  STATE_STORE_BACKEND: z.string().optional(),
+  STATE_STORE_POSTGRES_OPT_IN: z.string().optional(),
+  STATE_STORE_SHADOW_LOG_LIMIT: z.string().optional(),
 });
 
-export type Env = z.infer<typeof envSchema>;
+export type Env = Omit<
+  z.infer<typeof envSchema>,
+  'STATE_STORE_BACKEND' | 'STATE_STORE_POSTGRES_OPT_IN' | 'STATE_STORE_SHADOW_LOG_LIMIT'
+> & {
+  STATE_STORE_BACKEND: StateStoreBackend;
+  STATE_STORE_POSTGRES_OPT_IN: boolean;
+  STATE_STORE_SHADOW_LOG_LIMIT: number;
+};
 
 function loadEnv(): Env {
   const parsed = envSchema.safeParse(process.env);
@@ -54,6 +68,13 @@ function loadEnv(): Env {
     throw new Error(`Invalid environment configuration: ${issues}`);
   }
   const data = parsed.data;
+  const stateStoreConfig = resolveStateStoreConfig({
+    NODE_ENV: data.NODE_ENV,
+    DATABASE_URL: data.DATABASE_URL,
+    STATE_STORE_BACKEND: data.STATE_STORE_BACKEND,
+    STATE_STORE_POSTGRES_OPT_IN: data.STATE_STORE_POSTGRES_OPT_IN,
+    STATE_STORE_SHADOW_LOG_LIMIT: data.STATE_STORE_SHADOW_LOG_LIMIT,
+  });
   if (data.NODE_ENV === 'production') {
     const insecureSecrets: string[] = [];
     if (data.LEDGER_HMAC_SECRET === DEFAULT_LEDGER_HMAC_SECRET) {
@@ -71,7 +92,12 @@ function loadEnv(): Env {
       );
     }
   }
-  return data;
+  return {
+    ...data,
+    STATE_STORE_BACKEND: stateStoreConfig.backend,
+    STATE_STORE_POSTGRES_OPT_IN: stateStoreConfig.postgresOptIn,
+    STATE_STORE_SHADOW_LOG_LIMIT: stateStoreConfig.shadowLogLimitPerMinute,
+  };
 }
 
 export const env = loadEnv();

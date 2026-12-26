@@ -1,5 +1,6 @@
+import type { VerificationRequestStatus } from '@prisma/client';
 import { prisma } from '../../lib/prisma.js';
-import { AppError, forbidden, notFound } from '../../lib/errors.js';
+import { AppError, notFound } from '../../lib/errors.js';
 import { professionalProfileSelect } from './users.select.js';
 import type { AdminVerifyProfileInput, UpsertProfessionalProfileInput } from './professional.schemas.js';
 
@@ -79,6 +80,7 @@ export async function adminVerifyProfile(
   profileId: string,
   adminId: string,
   input: AdminVerifyProfileInput,
+  meta?: { ipAddress?: string | null; userAgent?: string | null },
 ) {
   const existing = await prisma.professionalProfile.findUnique({
     where: { id: profileId },
@@ -93,26 +95,92 @@ export async function adminVerifyProfile(
     );
   }
 
-  const updated = await prisma.professionalProfile.update({
-    where: { id: profileId },
-    data: {
-      verificationStatus: input.status,
-      verificationNote: input.note || null,
-      verifiedById: input.status === 'VERIFIED' ? adminId : null,
-      verifiedAt: input.status === 'VERIFIED' ? new Date() : null,
-    },
-    select: {
-      ...professionalProfileSelect,
-      verificationNote: true,
-      user: {
-        select: {
-          id: true,
-          username: true,
-          displayName: true,
-          avatarUrl: true,
+  const targetRequestStatus: VerificationRequestStatus =
+    input.status === 'VERIFIED'
+      ? 'VERIFIED'
+      : input.status === 'REJECTED'
+        ? 'REJECTED'
+        : 'PENDING_REVIEW';
+  const overrideNote = `[LEGACY_ADMIN_OVERRIDE] ${input.note || input.status}`.slice(0, 1000);
+  const now = new Date();
+
+  const updated = await prisma.$transaction(async (tx) => {
+    const updatedProfile = await tx.professionalProfile.update({
+      where: { id: profileId },
+      data: {
+        verificationStatus: input.status,
+        verificationNote: input.note || null,
+        verifiedById: input.status === 'VERIFIED' ? adminId : null,
+        verifiedAt: input.status === 'VERIFIED' ? now : null,
+      },
+      select: {
+        ...professionalProfileSelect,
+        verificationNote: true,
+        user: {
+          select: {
+            id: true,
+            username: true,
+            displayName: true,
+            avatarUrl: true,
+          },
         },
       },
-    },
+    });
+
+    const latestRequest = await tx.verificationRequest.findFirst({
+      where: { profileId },
+      orderBy: { createdAt: 'desc' },
+    });
+
+    const previousState: VerificationRequestStatus | null = latestRequest?.status ?? null;
+
+    let requestId: string;
+    if (latestRequest) {
+      const updatedReq = await tx.verificationRequest.update({
+        where: { id: latestRequest.id },
+        data: {
+          status: targetRequestStatus,
+          reviewerId: adminId,
+          reviewedAt: now,
+          reviewNotes: overrideNote,
+          ...(input.status === 'REJECTED' ? { rejectionReason: overrideNote.slice(0, 500) } : {}),
+        },
+      });
+      requestId = updatedReq.id;
+    } else {
+      const createdReq = await tx.verificationRequest.create({
+        data: {
+          profileId,
+          userId: existing.userId,
+          status: targetRequestStatus,
+          claimedTitle: existing.title,
+          claimedSpecialty: existing.specialty,
+          claimedInstitution: existing.institution,
+          licenseOrOrcidNumber: existing.licenseOrOrcidNumber,
+          submissionNotes: '[LEGACY_ADMIN_OVERRIDE] Administrative verification record',
+          reviewNotes: overrideNote,
+          rejectionReason: input.status === 'REJECTED' ? overrideNote.slice(0, 500) : null,
+          reviewerId: adminId,
+          reviewedAt: now,
+        },
+      });
+      requestId = createdReq.id;
+    }
+
+    await tx.verificationAuditLog.create({
+      data: {
+        requestId,
+        actorId: adminId,
+        action: 'ADMIN_LEGACY_PROFILE_OVERRIDE',
+        previousState,
+        newState: targetRequestStatus,
+        reason: overrideNote,
+        ipAddress: meta?.ipAddress ? meta.ipAddress.slice(0, 64) : null,
+        userAgent: meta?.userAgent ? meta.userAgent.slice(0, 300) : null,
+      },
+    });
+
+    return updatedProfile;
   });
 
   return updated;

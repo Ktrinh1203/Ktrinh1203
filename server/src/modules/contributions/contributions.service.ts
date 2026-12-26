@@ -245,7 +245,7 @@ export async function getMyContributions(userId: string) {
 export async function listPublicContributions() {
   return prisma.contribution.findMany({
     where: {
-      status: { in: ['APPROVED', 'UNDER_REVIEW', 'SUBMITTED'] },
+      status: 'APPROVED',
     },
     orderBy: { createdAt: 'desc' },
     take: 30,

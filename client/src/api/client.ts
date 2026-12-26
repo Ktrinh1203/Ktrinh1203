@@ -45,6 +45,8 @@ function buildUrl(path: string, query?: RequestOptions['query']) {
   return url.pathname + url.search;
 }
 
+const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
+
 export async function api<T>(path: string, options: RequestOptions = {}): Promise<T> {
   const method = options.method ?? 'GET';
   const headers: Record<string, string> = { Accept: 'application/json' };
@@ -58,23 +60,43 @@ export async function api<T>(path: string, options: RequestOptions = {}): Promis
   }
   if (method !== 'GET' && csrfToken) headers['X-CSRF-Token'] = csrfToken;
 
+  const controller = options.signal ? null : new AbortController();
+  let timedOut = false;
+  const timeoutId = controller
+    ? window.setTimeout(() => {
+        timedOut = true;
+        controller.abort();
+      }, DEFAULT_REQUEST_TIMEOUT_MS)
+    : undefined;
+
   let res: Response;
+  let data: unknown = null;
   try {
     res = await fetch(buildUrl(path, options.query), {
       method,
       headers,
       body,
       credentials: 'include',
-      signal: options.signal,
+      signal: options.signal ?? controller?.signal,
     });
+    if (res.status === 204) return undefined as T;
+    data = await res.json().catch(() => null);
   } catch (err) {
-    if ((err as Error).name === 'AbortError') throw err;
+    if ((err as Error).name === 'AbortError') {
+      if (timedOut) {
+        throw new ApiError(
+          408,
+          'REQUEST_TIMEOUT',
+          'Yêu cầu tới máy chủ quá thời gian chờ. Vui lòng thử lại.',
+        );
+      }
+      throw err;
+    }
     throw new ApiError(0, 'NETWORK_ERROR', 'Không thể kết nối tới máy chủ. Vui lòng thử lại.');
+  } finally {
+    if (timeoutId !== undefined) window.clearTimeout(timeoutId);
   }
 
-  if (res.status === 204) return undefined as T;
-
-  const data: unknown = await res.json().catch(() => null);
   if (!res.ok) {
     const err = (data as ApiErrorBody | null)?.error;
     throw new ApiError(res.status, err?.code ?? 'UNKNOWN', err?.message ?? res.statusText, err?.details);
@@ -84,6 +106,7 @@ export async function api<T>(path: string, options: RequestOptions = {}): Promis
 
 const FRIENDLY: Record<string, string> = {
   NETWORK_ERROR: 'Không thể kết nối tới máy chủ. Vui lòng thử lại.',
+  REQUEST_TIMEOUT: 'Yêu cầu tới máy chủ quá thời gian chờ. Vui lòng thử lại.',
   UNAUTHENTICATED: 'Bạn cần đăng nhập để tiếp tục.',
   FORBIDDEN: 'Bạn không có quyền thực hiện thao tác này.',
   NOT_FOUND: 'Không tìm thấy nội dung yêu cầu.',

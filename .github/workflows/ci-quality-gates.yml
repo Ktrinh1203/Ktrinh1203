@@ -1,0 +1,343 @@
+name: CI Quality Gates
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-quality-gates-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  schema-and-static:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Validate Prisma schema
+        env:
+          DATABASE_URL: postgresql://ci_validate@127.0.0.1:5432/neurolink_ci_validate
+        run: npx prisma validate --schema=server/prisma/schema.prisma
+
+      - name: Generate Prisma client
+        run: npm run db:generate -w server
+
+      - name: Typecheck server
+        run: npm run typecheck -w server
+
+      - name: Build server
+        run: npm run build -w server
+
+      - name: Typecheck client
+        run: npm run typecheck -w client
+
+      - name: Build client
+        run: npm run build -w client
+
+  backend-unit-and-integration:
+    runs-on: ubuntu-latest
+    needs: schema-and-static
+    timeout-minutes: 20
+
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: ci_runner
+          POSTGRES_PASSWORD: ci_ephemeral_loopback_only
+          POSTGRES_DB: neurolink_ci_unit_test
+        ports:
+          - '127.0.0.1:5432:5432'
+        options: >-
+          --health-cmd="pg_isready -U ci_runner -d neurolink_ci_unit_test"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=5
+
+    env:
+      DATABASE_URL: postgresql://ci_runner:ci_ephemeral_loopback_only@127.0.0.1:5432/neurolink_ci_primary_unused
+      TEST_DATABASE_URL: postgresql://ci_runner:ci_ephemeral_loopback_only@127.0.0.1:5432/neurolink_ci_unit_test
+      STATE_STORE_BACKEND: json
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Generate Prisma client
+        run: npm run db:generate -w server
+
+      - name: Verify isolated CI database guard (fail closed)
+        shell: bash
+        run: |
+          set -euo pipefail
+          node -e '
+            const primaryRaw = (process.env.DATABASE_URL || "").trim();
+            const testRaw = (process.env.TEST_DATABASE_URL || "").trim();
+            if (!primaryRaw || !testRaw) {
+              console.error("Missing DATABASE_URL or TEST_DATABASE_URL");
+              process.exit(1);
+            }
+            if (primaryRaw === testRaw) {
+              console.error("DATABASE_URL must differ from TEST_DATABASE_URL");
+              process.exit(1);
+            }
+            const parseDb = (raw, label) => {
+              const u = new URL(raw);
+              if (u.hostname !== "127.0.0.1" && u.hostname !== "localhost") {
+                throw new Error(`${label} host must be loopback, got ${u.hostname}`);
+              }
+              const dbName = u.pathname.replace(/^\/+/, "").split("/")[0]?.trim() || "";
+              if (!dbName) {
+                throw new Error(`${label} missing database name`);
+              }
+              return dbName;
+            };
+            const primaryDb = parseDb(primaryRaw, "DATABASE_URL");
+            const testDb = parseDb(testRaw, "TEST_DATABASE_URL");
+            const forbidden = new Set(["pbl4_web", "pbl4_web_test", "postgres", "template0", "template1"]);
+            if (forbidden.has(primaryDb.toLowerCase())) {
+              console.error(`Forbidden DATABASE_URL database: ${primaryDb}`);
+              process.exit(1);
+            }
+            if (forbidden.has(testDb.toLowerCase())) {
+              console.error(`Forbidden TEST_DATABASE_URL database: ${testDb}`);
+              process.exit(1);
+            }
+            if (!/^neurolink_ci_[a-z0-9_]*test[a-z0-9_]*$/.test(testDb)) {
+              console.error(`TEST_DATABASE_URL database name failed CI pattern: ${testDb}`);
+              process.exit(1);
+            }
+            console.log(`CI DB guard passed: primary=${primaryDb}, test=${testDb}`);
+          '
+
+      - name: Run backend unit and integration tests
+        run: npm test -w server
+
+      - name: Cleanup CI test database
+        if: always()
+        shell: bash
+        env:
+          PGPASSWORD: ci_ephemeral_loopback_only
+        run: |
+          set -euo pipefail
+          if ! command -v psql >/dev/null 2>&1; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq postgresql-client >/dev/null
+          fi
+          psql -h 127.0.0.1 -p 5432 -U ci_runner -d postgres -v ON_ERROR_STOP=1 -c \
+            "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = 'neurolink_ci_unit_test' AND pid <> pg_backend_pid();"
+          psql -h 127.0.0.1 -p 5432 -U ci_runner -d postgres -v ON_ERROR_STOP=1 -c \
+            "DROP DATABASE IF EXISTS neurolink_ci_unit_test;"
+          remaining="$(psql -h 127.0.0.1 -p 5432 -U ci_runner -d postgres -tAc \
+            "SELECT COUNT(*) FROM pg_database WHERE datname = 'neurolink_ci_unit_test';")"
+          echo "Remaining neurolink_ci_unit_test count: ${remaining}"
+          test "${remaining}" = "0"
+
+  postgres-isolated-tests:
+    runs-on: ubuntu-latest
+    needs: schema-and-static
+    timeout-minutes: 20
+
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: ci_runner
+          POSTGRES_PASSWORD: ci_ephemeral_loopback_only
+          POSTGRES_DB: neurolink_ci_isolated_test
+        ports:
+          - '127.0.0.1:5432:5432'
+        options: >-
+          --health-cmd="pg_isready -U ci_runner -d neurolink_ci_isolated_test"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=5
+
+    env:
+      PHASE5C_ISOLATED_DATABASE_URL: postgresql://ci_runner:ci_ephemeral_loopback_only@127.0.0.1:5432/neurolink_ci_isolated_test
+      DATABASE_URL: postgresql://ci_runner:ci_ephemeral_loopback_only@127.0.0.1:5432/neurolink_ci_isolated_test
+      STATE_STORE_BACKEND: json
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Generate Prisma client
+        run: npm run db:generate -w server
+
+      - name: Verify isolated PostgreSQL guard (fail closed)
+        shell: bash
+        run: |
+          set -euo pipefail
+          node -e '
+            const raw = (process.env.PHASE5C_ISOLATED_DATABASE_URL || "").trim();
+            if (!raw) {
+              console.error("Missing PHASE5C_ISOLATED_DATABASE_URL");
+              process.exit(1);
+            }
+            const u = new URL(raw);
+            if (u.hostname !== "127.0.0.1" && u.hostname !== "localhost") {
+              console.error(`Host must be loopback, got ${u.hostname}`);
+              process.exit(1);
+            }
+            const dbName = u.pathname.replace(/^\/+/, "").split("/")[0]?.trim() || "";
+            const forbidden = new Set(["", "pbl4_web", "pbl4_web_test", "postgres", "template0", "template1"]);
+            if (forbidden.has(dbName.toLowerCase())) {
+              console.error(`Forbidden isolated database: ${dbName || "<empty>"}`);
+              process.exit(1);
+            }
+            if (!/^neurolink_ci_isolated_[a-z0-9_]+$/.test(dbName)) {
+              console.error(`Isolated database name failed CI pattern: ${dbName}`);
+              process.exit(1);
+            }
+            console.log(`Isolated PG guard passed: db=${dbName}`);
+          '
+
+      - name: Negative isolation self-tests (fail closed proof)
+        working-directory: server
+        shell: bash
+        run: |
+          set -euo pipefail
+          if env -u PHASE5C_ISOLATED_DATABASE_URL npx vitest run --config vitest.isolated.config.ts; then
+            echo "::error::Expected failure when PHASE5C_ISOLATED_DATABASE_URL is unset"
+            exit 1
+          fi
+          if PHASE5C_ISOLATED_DATABASE_URL=postgresql://x:y@127.0.0.1:5432/pbl4_web npx vitest run --config vitest.isolated.config.ts; then
+            echo "::error::Expected failure when PHASE5C_ISOLATED_DATABASE_URL targets pbl4_web"
+            exit 1
+          fi
+          if PHASE5C_ISOLATED_DATABASE_URL=postgresql://x:y@127.0.0.1:5432/pbl4_web_test npx vitest run --config vitest.isolated.config.ts; then
+            echo "::error::Expected failure when PHASE5C_ISOLATED_DATABASE_URL targets pbl4_web_test"
+            exit 1
+          fi
+          echo "All 3 negative isolation self-tests failed closed as expected."
+
+      - name: Deploy Prisma migrations to isolated CI database
+        run: npm run db:deploy -w server
+
+      - name: Run isolated PostgreSQL Vitest suite
+        working-directory: server
+        run: npx vitest run --config vitest.isolated.config.ts
+
+      - name: Cleanup isolated CI database
+        if: always()
+        shell: bash
+        env:
+          PGPASSWORD: ci_ephemeral_loopback_only
+        run: |
+          set -euo pipefail
+          if ! command -v psql >/dev/null 2>&1; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq postgresql-client >/dev/null
+          fi
+          psql -h 127.0.0.1 -p 5432 -U ci_runner -d postgres -v ON_ERROR_STOP=1 -c \
+            "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = 'neurolink_ci_isolated_test' AND pid <> pg_backend_pid();"
+          psql -h 127.0.0.1 -p 5432 -U ci_runner -d postgres -v ON_ERROR_STOP=1 -c \
+            "DROP DATABASE IF EXISTS neurolink_ci_isolated_test;"
+          remaining="$(psql -h 127.0.0.1 -p 5432 -U ci_runner -d postgres -tAc \
+            "SELECT COUNT(*) FROM pg_database WHERE datname = 'neurolink_ci_isolated_test';")"
+          echo "Remaining neurolink_ci_isolated_test count: ${remaining}"
+          test "${remaining}" = "0"
+
+  qeeg-python-syntax:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Compile-check QEEG Python sources
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m py_compile qeeg_service/app.py
+          mapfile -t py_files < <(find qeeg_service/src -type f -name '*.py' | sort)
+          if [ "${#py_files[@]}" -eq 0 ]; then
+            echo "::error::No Python files found under qeeg_service/src"
+            exit 1
+          fi
+          python -m py_compile "${py_files[@]}"
+          echo "::notice::Compiled qeeg_service/app.py and ${#py_files[@]} file(s) in qeeg_service/src. Full FastAPI/pytest runtime check is deferred until qeeg_service/requirements.txt exists."
+
+  quality-gate-summary:
+    runs-on: ubuntu-latest
+    if: always()
+    needs:
+      - schema-and-static
+      - backend-unit-and-integration
+      - postgres-isolated-tests
+      - qeeg-python-syntax
+    timeout-minutes: 5
+
+    env:
+      RES_SCHEMA_STATIC: ${{ needs.schema-and-static.result }}
+      RES_BACKEND_TESTS: ${{ needs.backend-unit-and-integration.result }}
+      RES_PG_ISOLATED: ${{ needs.postgres-isolated-tests.result }}
+      RES_QEEG_SYNTAX: ${{ needs.qeeg-python-syntax.result }}
+
+    steps:
+      - name: Evaluate quality gate results
+        shell: bash
+        run: |
+          set -euo pipefail
+          {
+            echo "## CI Quality Gates Summary"
+            echo ""
+            echo "| Gate Job | Result |"
+            echo "| --- | --- |"
+            echo "| schema-and-static | \`${RES_SCHEMA_STATIC}\` |"
+            echo "| backend-unit-and-integration | \`${RES_BACKEND_TESTS}\` |"
+            echo "| postgres-isolated-tests | \`${RES_PG_ISOLATED}\` |"
+            echo "| qeeg-python-syntax | \`${RES_QEEG_SYNTAX}\` |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          if [ "${RES_SCHEMA_STATIC}" != "success" ] || \
+             [ "${RES_BACKEND_TESTS}" != "success" ] || \
+             [ "${RES_PG_ISOLATED}" != "success" ] || \
+             [ "${RES_QEEG_SYNTAX}" != "success" ]; then
+            echo "::error::One or more CI quality gate jobs did not succeed."
+            exit 1
+          fi
+          echo "All 4 CI quality gate jobs succeeded."

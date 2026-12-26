@@ -54,33 +54,56 @@ describe('milestone 3: professional profiles & verification', () => {
 describe('milestone 3: search and discovery', () => {
   it('searches users, professionals, and posts with proper filtering', async () => {
     const doc = await registerUser({ username: 'dr_susan', displayName: 'Susan Clark, MD' });
-    await doc.post('/api/users/me/professional', {
+    const docProf = await doc.post('/api/users/me/professional', {
       type: 'HEALTHCARE_PROFESSIONAL',
       title: 'Neurologist',
       specialty: 'Cognitive Neuroscience',
       institution: 'Brain Institute',
+      licenseOrOrcidNumber: '099888/BYT-CCHN',
+      requestVerification: true,
     }).expect(200);
 
     const researcher = await registerUser({ username: 'prof_alan', displayName: 'Alan Turing' });
-    await researcher.post('/api/users/me/professional', {
+    const resProf = await researcher.post('/api/users/me/professional', {
       type: 'RESEARCHER',
       title: 'Principal Investigator',
       specialty: 'Computational Neuroscience',
       institution: 'Tech University',
+      licenseOrOrcidNumber: '0000-0002-1825-0097',
       researchInterests: ['Neural networks', 'Signal processing'],
+      requestVerification: true,
     }).expect(200);
 
     await doc.post('/api/posts', { content: 'Deep brain stimulation clinical trial updates' }).expect(201);
+
+    // Unverified professionals MUST NOT appear in public professionals search
+    const unverifiedSearch = (await researcher.get('/api/search?category=professionals').expect(200)).body;
+    expect(unverifiedSearch.professionals).toHaveLength(0);
+
+    // Admin verifies dr_susan and prof_alan
+    const admin = await registerUser({ username: 'search_admin' });
+    await makeAdmin(admin.user.id);
+    await admin.patch(`/api/admin/verifications/${docProf.body.profile.id}`, {
+      status: 'VERIFIED',
+      note: 'Internal license verification note',
+    }).expect(200);
+    await admin.patch(`/api/admin/verifications/${resProf.body.profile.id}`, {
+      status: 'VERIFIED',
+      note: 'Internal ORCID verification note',
+    }).expect(200);
 
     // Search by query across all
     const allSearch = (await researcher.get('/api/search?q=brain').expect(200)).body;
     expect(allSearch.posts).toHaveLength(1);
     expect(allSearch.professionals).toHaveLength(1);
 
-    // Search specifically for professionals with specialty filter
+    // Search specifically for professionals with specialty filter (and no sensitive/internal fields leaked)
     const specialtySearch = (await researcher.get('/api/search?category=professionals&specialty=Cognitive').expect(200)).body;
     expect(specialtySearch.professionals).toHaveLength(1);
     expect(specialtySearch.professionals[0].specialty).toBe('Cognitive Neuroscience');
+    expect(specialtySearch.professionals[0]).not.toHaveProperty('licenseOrOrcidNumber');
+    expect(specialtySearch.professionals[0]).not.toHaveProperty('verificationNote');
+    expect(specialtySearch.professionals[0]).not.toHaveProperty('verifiedById');
   });
 });
 
