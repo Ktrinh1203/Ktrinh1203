@@ -1,6 +1,6 @@
 import type { NextFunction, Request, Response } from 'express';
 import { timingSafeEqual } from 'node:crypto';
-import { env } from '../config/env.js';
+import { env, isProduction } from '../config/env.js';
 import { AppError } from '../lib/errors.js';
 
 const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
@@ -18,9 +18,20 @@ function safeEqual(a: string, b: string): boolean {
   return bufA.length === bufB.length && timingSafeEqual(bufA, bufB);
 }
 
+function isAllowedOriginHost(candidateHost: string): boolean {
+  return env.CORS_ORIGINS.some((allowed) => {
+    try {
+      return new URL(allowed).host.toLowerCase() === candidateHost;
+    } catch {
+      return false;
+    }
+  });
+}
+
 /**
- * Validates request Origin against whitelist, same-origin Host / X-Forwarded-Host,
- * and standard public tunnel domains (Cloudflare, localtunnel, ngrok, pinggy).
+ * Validates request Origin against explicit allowlist, same-origin Host
+ * (plus X-Forwarded-Host in non-production or when explicitly allowlisted),
+ * and dev-only loopback / public tunnel domains when `!isProduction`.
  */
 export function isAllowedOrigin(origin: string, req?: Request): boolean {
   if (env.CORS_ORIGINS.includes(origin)) return true;
@@ -29,33 +40,42 @@ export function isAllowedOrigin(origin: string, req?: Request): boolean {
     const originUrl = new URL(origin);
     const originHost = originUrl.host.toLowerCase();
 
-    // Check same-origin against Host or X-Forwarded-Host
+    // Check same-origin against Host (or trusted X-Forwarded-Host)
     if (req) {
-      const forwardedHost = req.get('x-forwarded-host');
-      const host = req.get('host');
-      const candidateHost = (forwardedHost || host || '').trim().toLowerCase();
-      if (
-        candidateHost &&
-        (originHost === candidateHost || originHost === candidateHost.split(':')[0])
-      ) {
-        return true;
+      const host = (req.get('host') ?? '').trim().toLowerCase();
+      const rawForwardedHost = (req.get('x-forwarded-host')?.split(',')[0] ?? '').trim().toLowerCase();
+      const forwardedHost =
+        rawForwardedHost && (!isProduction || isAllowedOriginHost(rawForwardedHost))
+          ? rawForwardedHost
+          : '';
+      const candidateHost = forwardedHost || host;
+      if (candidateHost) {
+        if (isProduction) {
+          if (originHost === candidateHost) {
+            return true;
+          }
+        } else if (originHost === candidateHost || originHost === candidateHost.split(':')[0]) {
+          return true;
+        }
       }
     }
 
-    // Allow known tunnels, local loopbacks, and dev LAN hostnames
-    const hostname = originUrl.hostname.toLowerCase();
-    if (
-      hostname === 'localhost' ||
-      hostname === '127.0.0.1' ||
-      hostname.endsWith('.trycloudflare.com') ||
-      hostname.endsWith('.loca.lt') ||
-      hostname.endsWith('.ngrok-free.app') ||
-      hostname.endsWith('.ngrok.app') ||
-      hostname.endsWith('.ngrok.io') ||
-      hostname.endsWith('.pinggy.io') ||
-      hostname.endsWith('.pinggy.link')
-    ) {
-      return true;
+    // Allow known tunnels and local loopbacks in non-production environments only
+    if (!isProduction) {
+      const hostname = originUrl.hostname.toLowerCase();
+      if (
+        hostname === 'localhost' ||
+        hostname === '127.0.0.1' ||
+        hostname.endsWith('.trycloudflare.com') ||
+        hostname.endsWith('.loca.lt') ||
+        hostname.endsWith('.ngrok-free.app') ||
+        hostname.endsWith('.ngrok.app') ||
+        hostname.endsWith('.ngrok.io') ||
+        hostname.endsWith('.pinggy.io') ||
+        hostname.endsWith('.pinggy.link')
+      ) {
+        return true;
+      }
     }
   } catch {
     return false;

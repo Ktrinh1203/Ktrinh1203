@@ -1,9 +1,31 @@
-import type { ClinicalCategory, DatasetSplit, NeuralLabel, Prisma } from '@prisma/client';
+import type {
+  ClinicalCategory,
+  DatasetSplit,
+  NeuralLabel,
+  Prisma,
+  PrismaClient,
+  Role,
+} from '@prisma/client';
 import { prisma } from '../../lib/prisma.js';
-import { notFound } from '../../lib/errors.js';
+import { AppError, notFound } from '../../lib/errors.js';
 import { assertVerifiedProfessional } from '../contributions/contributions.service.js';
+import {
+  assertAuthorizedDatasetReference,
+  type EegDatasetRecord,
+} from '../eeg/eeg-access.service.js';
+import {
+  getStateStoreBundle,
+  getStateStoreConfig,
+} from '../state-store/state-store.registry.js';
+import type { IEegDatasetRepository } from '../state-store/eeg-dataset.repository.js';
+import type { StateStoreBackend } from '../state-store/state-store.config.js';
 import { userSummarySelect } from '../users/users.select.js';
 import type { CreateNeuralSampleInput } from './neural-db.schemas.js';
+import {
+  evaluateTrainingEligibility,
+  resolveTrainingConsentContext,
+  TRAINING_ELIGIBILITY_POLICY_VERSION,
+} from './training-eligibility.policy.js';
 
 export const NEURAL_LABEL_NUMERIC_MAP: Record<NeuralLabel, number> = {
   CONTROL: 0,
@@ -65,7 +87,45 @@ function safeJsonParse<T>(raw: string, fallback: T): T {
   }
 }
 
+type EngineSourceValue = 'python_qeeg_service' | 'ts_dsp_fallback' | 'legacy_unspecified';
+
+const VALID_ENGINE_SOURCES = new Set<string>([
+  'python_qeeg_service',
+  'ts_dsp_fallback',
+  'legacy_unspecified',
+]);
+
+interface ParsedSpectralBandsWithMeta {
+  delta?: number;
+  theta?: number;
+  alpha?: number;
+  beta?: number;
+  _meta?: {
+    engineSource?: unknown;
+    featureSchemaVersion?: unknown;
+  };
+}
+
 export function formatNeuralSample(row: NeuralSampleRow | NeuralSampleFormattableRow) {
+  const parsedBands = safeJsonParse<ParsedSpectralBandsWithMeta>(row.spectralBandsJson, {});
+  const rawEngineSource = parsedBands._meta?.engineSource;
+  const engineSource: EngineSourceValue =
+    typeof rawEngineSource === 'string' && VALID_ENGINE_SOURCES.has(rawEngineSource)
+      ? (rawEngineSource as EngineSourceValue)
+      : 'legacy_unspecified';
+  const rawSchemaVersion = parsedBands._meta?.featureSchemaVersion;
+  const featureSchemaVersion =
+    typeof rawSchemaVersion === 'string' && rawSchemaVersion.trim().length > 0
+      ? rawSchemaVersion.trim()
+      : 'legacy_unspecified';
+
+  const spectralBands = {
+    delta: typeof parsedBands.delta === 'number' && Number.isFinite(parsedBands.delta) ? parsedBands.delta : 0.25,
+    theta: typeof parsedBands.theta === 'number' && Number.isFinite(parsedBands.theta) ? parsedBands.theta : 0.25,
+    alpha: typeof parsedBands.alpha === 'number' && Number.isFinite(parsedBands.alpha) ? parsedBands.alpha : 0.25,
+    beta: typeof parsedBands.beta === 'number' && Number.isFinite(parsedBands.beta) ? parsedBands.beta : 0.25,
+  };
+
   return {
     id: row.id,
     datasetId: row.datasetId,
@@ -84,12 +144,9 @@ export function formatNeuralSample(row: NeuralSampleRow | NeuralSampleFormattabl
     pri: row.pri,
     wpli: row.wpli,
     tpaLockoutTriggered: row.tpaLockoutTriggered,
-    spectralBands: safeJsonParse(row.spectralBandsJson, {
-      delta: 0.25,
-      theta: 0.25,
-      alpha: 0.25,
-      beta: 0.25,
-    }),
+    engineSource,
+    featureSchemaVersion,
+    spectralBands,
     featureVector: row.featureVectorJson
       ? safeJsonParse<number[]>(row.featureVectorJson, [])
       : [],
@@ -112,7 +169,22 @@ export function formatNeuralSample(row: NeuralSampleRow | NeuralSampleFormattabl
   };
 }
 
-export async function getNeuralDbStats() {
+async function isVerifiedOrAdmin(userId: string, userRole?: Role): Promise<boolean> {
+  if (userRole === 'ADMIN') return true;
+  const verifiedProfile = await prisma.professionalProfile.findFirst({
+    where: {
+      userId,
+      verificationStatus: 'VERIFIED',
+    },
+    select: { id: true },
+  });
+  return Boolean(verifiedProfile);
+}
+
+export async function getNeuralDbStats(requesterId: string, requesterRole?: Role) {
+  if (requesterRole !== 'ADMIN') {
+    await assertVerifiedProfessional(requesterId);
+  }
   const [totalSamples, verifiedSamples, byLabelRows, byCategoryRows, bySplitRows, avgAgg] =
     await Promise.all([
       prisma.neuralTrainingSample.count(),
@@ -182,14 +254,20 @@ export async function getNeuralDbStats() {
   };
 }
 
-export async function listNeuralSamples(filters: {
-  clinicalCategory?: ClinicalCategory;
-  groundTruthLabel?: NeuralLabel;
-  split?: DatasetSplit;
-  verifiedOnly?: boolean;
-  compact?: boolean;
-}) {
+export async function listNeuralSamples(
+  requesterId: string,
+  requesterRole: Role,
+  filters: {
+    clinicalCategory?: ClinicalCategory;
+    groundTruthLabel?: NeuralLabel;
+    split?: DatasetSplit;
+    verifiedOnly?: boolean;
+    compact?: boolean;
+  },
+) {
+  const canViewAll = await isVerifiedOrAdmin(requesterId, requesterRole);
   const where: Prisma.NeuralTrainingSampleWhereInput = {
+    ...(canViewAll ? {} : { uploaderId: requesterId }),
     ...(filters.clinicalCategory ? { clinicalCategory: filters.clinicalCategory } : {}),
     ...(filters.groundTruthLabel ? { groundTruthLabel: filters.groundTruthLabel } : {}),
     ...(filters.split ? { split: filters.split } : {}),
@@ -213,13 +291,17 @@ export async function listNeuralSamples(filters: {
   return rows.map(formatNeuralSample);
 }
 
-export async function getNeuralSampleById(requesterId: string, sampleId: string) {
+export async function getNeuralSampleById(
+  requesterId: string,
+  sampleId: string,
+  requesterRole?: Role | string,
+) {
   const row = await prisma.neuralTrainingSample.findUnique({
     where: { id: sampleId },
     include: neuralSampleInclude,
   });
   if (!row) throw notFound('Mẫu dữ liệu sóng não không tồn tại');
-  if (row.uploaderId !== requesterId) {
+  if (row.uploaderId !== requesterId && requesterRole !== 'ADMIN') {
     await assertVerifiedProfessional(requesterId);
   }
   return formatNeuralSample(row);
@@ -227,14 +309,21 @@ export async function getNeuralSampleById(requesterId: string, sampleId: string)
 
 const DEDUP_WINDOW_MS = 24 * 60 * 60 * 1000;
 
-export async function createNeuralSample(uploaderId: string, input: CreateNeuralSampleInput) {
+export async function findRecentDuplicateNeuralSample(
+  db: PrismaClient | Prisma.TransactionClient,
+  uploaderId: string,
+  input: Pick<
+    CreateNeuralSampleInput,
+    'subjectCode' | 'clinicalCategory' | 'groundTruthLabel' | 'dar' | 'bsi' | 'tar'
+  >,
+) {
   const normalizedSubjectCode = input.subjectCode.trim().toLowerCase();
   const roundedDar = Math.round(input.dar * 1000);
   const roundedBsi = Math.round(input.bsi * 1000);
   const roundedTar = Math.round(input.tar * 1000);
   const recentCutoff = new Date(Date.now() - DEDUP_WINDOW_MS);
 
-  const recentCandidates = await prisma.neuralTrainingSample.findMany({
+  const recentCandidates = await db.neuralTrainingSample.findMany({
     where: {
       uploaderId,
       clinicalCategory: input.clinicalCategory,
@@ -246,48 +335,119 @@ export async function createNeuralSample(uploaderId: string, input: CreateNeural
     include: neuralSampleInclude,
   });
 
-  const duplicate = recentCandidates.find((existing) => {
-    const sameSubject =
-      normalizedSubjectCode.length > 0 &&
-      existing.subjectCode.trim().toLowerCase() === normalizedSubjectCode;
-    const sameDar = Math.round(existing.dar * 1000) === roundedDar;
-    const sameBsi = Math.round(existing.bsi * 1000) === roundedBsi;
-    const sameTar = Math.round(existing.tar * 1000) === roundedTar;
+  return (
+    recentCandidates.find((existing) => {
+      const sameSubject =
+        normalizedSubjectCode.length > 0 &&
+        existing.subjectCode.trim().toLowerCase() === normalizedSubjectCode;
+      const sameDar = Math.round(existing.dar * 1000) === roundedDar;
+      const sameBsi = Math.round(existing.bsi * 1000) === roundedBsi;
+      const sameTar = Math.round(existing.tar * 1000) === roundedTar;
 
-    return (sameSubject && sameDar && sameBsi) || (sameDar && sameBsi && sameTar);
-  });
+      return (sameSubject && sameDar && sameBsi) || (sameDar && sameBsi && sameTar);
+    }) ?? null
+  );
+}
 
-  if (duplicate) {
-    return formatNeuralSample(duplicate);
+export interface CreateNeuralSampleOptions {
+  tx?: Prisma.TransactionClient;
+  validatedDataset?: EegDatasetRecord;
+  skipDedup?: boolean;
+}
+
+export async function createNeuralSample(
+  uploaderId: string,
+  input: CreateNeuralSampleInput,
+  options?: CreateNeuralSampleOptions,
+) {
+  const requestedDatasetId = input.datasetId ?? null;
+
+  const insertSample = async (db: PrismaClient | Prisma.TransactionClient) => {
+    if (!options?.skipDedup) {
+      const duplicate = await findRecentDuplicateNeuralSample(db, uploaderId, input);
+      if (duplicate) {
+        return formatNeuralSample(duplicate);
+      }
+    }
+
+    const engineSource: EngineSourceValue = input.engineSource ?? 'legacy_unspecified';
+    const featureSchemaVersion = input.featureSchemaVersion?.trim() || 'legacy_unspecified';
+
+    const row = await db.neuralTrainingSample.create({
+      data: {
+        datasetId: requestedDatasetId,
+        uploaderId,
+        subjectCode: input.subjectCode,
+        clinicalCategory: input.clinicalCategory,
+        groundTruthLabel: input.groundTruthLabel,
+        split: input.split,
+        samplingRateHz: input.samplingRateHz,
+        channelsCount: input.channelsCount,
+        montage: input.montage,
+        signalQualityScore: input.signalQualityScore,
+        dar: input.dar,
+        bsi: input.bsi,
+        tar: input.tar,
+        pri: input.pri,
+        wpli: input.wpli,
+        tpaLockoutTriggered: input.tpaLockoutTriggered,
+        spectralBandsJson: JSON.stringify({
+          ...input.spectralBands,
+          _meta: { engineSource, featureSchemaVersion },
+        }),
+        featureVectorJson: JSON.stringify(input.featureVector),
+        waveformPreviewJson: JSON.stringify(input.waveformPreview),
+        deidentifiedConfirmed: input.deidentifiedConfirmed,
+      },
+      include: neuralSampleInclude,
+    });
+
+    return formatNeuralSample(row);
+  };
+
+  if (options?.tx) {
+    if (
+      requestedDatasetId !== null &&
+      (!options.validatedDataset || options.validatedDataset.id !== requestedDatasetId)
+    ) {
+      await assertAuthorizedDatasetReference({
+        datasetId: requestedDatasetId,
+        actorUserId: uploaderId,
+        tx: options.tx,
+        lockForShare: true,
+      });
+    }
+    return insertSample(options.tx);
   }
 
-  const row = await prisma.neuralTrainingSample.create({
-    data: {
-      datasetId: input.datasetId ?? null,
-      uploaderId,
-      subjectCode: input.subjectCode,
-      clinicalCategory: input.clinicalCategory,
-      groundTruthLabel: input.groundTruthLabel,
-      split: input.split,
-      samplingRateHz: input.samplingRateHz,
-      channelsCount: input.channelsCount,
-      montage: input.montage,
-      signalQualityScore: input.signalQualityScore,
-      dar: input.dar,
-      bsi: input.bsi,
-      tar: input.tar,
-      pri: input.pri,
-      wpli: input.wpli,
-      tpaLockoutTriggered: input.tpaLockoutTriggered,
-      spectralBandsJson: JSON.stringify(input.spectralBands),
-      featureVectorJson: JSON.stringify(input.featureVector),
-      waveformPreviewJson: JSON.stringify(input.waveformPreview),
-      deidentifiedConfirmed: input.deidentifiedConfirmed,
-    },
-    include: neuralSampleInclude,
-  });
+  if (requestedDatasetId !== null) {
+    const isPgMode =
+      getStateStoreBundle().mode === 'postgres' ||
+      getStateStoreConfig().backend === 'postgres';
 
-  return formatNeuralSample(row);
+    if (isPgMode) {
+      return prisma.$transaction(async (tx) => {
+        if (!options?.validatedDataset || options.validatedDataset.id !== requestedDatasetId) {
+          await assertAuthorizedDatasetReference({
+            datasetId: requestedDatasetId,
+            actorUserId: uploaderId,
+            tx,
+            lockForShare: true,
+          });
+        }
+        return insertSample(tx);
+      });
+    }
+
+    if (!options?.validatedDataset || options.validatedDataset.id !== requestedDatasetId) {
+      await assertAuthorizedDatasetReference({
+        datasetId: requestedDatasetId,
+        actorUserId: uploaderId,
+      });
+    }
+  }
+
+  return insertSample(prisma);
 }
 
 export async function verifyNeuralSample(
@@ -299,6 +459,14 @@ export async function verifyNeuralSample(
 
   const existing = await prisma.neuralTrainingSample.findUnique({ where: { id: sampleId } });
   if (!existing) throw notFound('Mẫu dữ liệu Neural DB không tồn tại');
+
+  if (existing.uploaderId === verifierId) {
+    throw new AppError(
+      403,
+      'SELF_VERIFICATION_PROHIBITED',
+      'Không thể tự xác minh mẫu dữ liệu do chính bạn tải lên',
+    );
+  }
 
   const updated = await prisma.neuralTrainingSample.update({
     where: { id: sampleId },
@@ -321,12 +489,48 @@ function escapeCsvCell(val: string | number | boolean): string {
   return s;
 }
 
-export async function exportNeuralDataset(params: {
-  format: 'csv' | 'jsonl';
-  clinicalCategory?: ClinicalCategory;
-  split?: DatasetSplit;
-}) {
-  const rows = await prisma.neuralTrainingSample.findMany({
+export interface ExportNeuralDatasetDeps {
+  prismaClient?: PrismaClient;
+  backend?: StateStoreBackend;
+  now?: Date;
+  datasetRepo?: Pick<IEegDatasetRepository, 'findById'>;
+}
+
+export async function exportNeuralDataset(
+  requesterId: string,
+  requesterRole: Role,
+  params: {
+    format: 'csv' | 'jsonl';
+    clinicalCategory?: ClinicalCategory;
+    split?: DatasetSplit;
+    schemaVersion?: string;
+  },
+  deps?: ExportNeuralDatasetDeps,
+) {
+  const db = deps?.prismaClient ?? prisma;
+
+  if (requesterRole !== 'ADMIN') {
+    if (deps?.prismaClient) {
+      const verifiedProfile = await db.professionalProfile.findFirst({
+        where: {
+          userId: requesterId,
+          verificationStatus: 'VERIFIED',
+        },
+        select: { id: true },
+      });
+      if (!verifiedProfile) {
+        throw new AppError(
+          403,
+          'PROFESSIONAL_VERIFICATION_REQUIRED',
+          'Chương trình Khen thưởng Đóng góp Chuyên môn chỉ dành cho Bác sĩ và Nhà nghiên cứu đã được xác minh tích xanh.',
+        );
+      }
+    } else {
+      await assertVerifiedProfessional(requesterId);
+    }
+  }
+
+  const rows = await db.neuralTrainingSample.findMany({
     where: {
       ...(params.clinicalCategory ? { clinicalCategory: params.clinicalCategory } : {}),
       ...(params.split ? { split: params.split } : {}),
@@ -335,10 +539,57 @@ export async function exportNeuralDataset(params: {
     include: neuralSampleInclude,
   });
 
-  const formatted = rows.map(formatNeuralSample);
+  const bundle = getStateStoreBundle();
+  const configBackend = getStateStoreConfig().backend;
+  const backend = deps?.backend ?? (bundle.mode !== 'json' ? bundle.mode : configBackend);
+  const datasetRepo = deps?.datasetRepo ?? bundle.eegRepo;
+  const now = deps?.now ?? new Date();
+
+  const eligibleCandidateRows: NeuralSampleRow[] = [];
+  let excludedCount = 0;
+  const exclusionCounts: Record<string, number> = {};
+
+  for (const row of rows) {
+    const { consent, datasetExists } = await resolveTrainingConsentContext(
+      { datasetId: row.datasetId },
+      { backend, prismaClient: db, now, datasetRepo },
+    );
+    const decision = evaluateTrainingEligibility(row, consent, {
+      datasetExists,
+      now,
+    });
+    if (decision.eligible) {
+      eligibleCandidateRows.push(row);
+    } else {
+      excludedCount += 1;
+      for (const reason of decision.reasons) {
+        exclusionCounts[reason] = (exclusionCounts[reason] ?? 0) + 1;
+      }
+    }
+  }
+
+  const allEligibleFormatted = eligibleCandidateRows.map(formatNeuralSample);
+  const schemaFilter = params.schemaVersion?.trim();
+  const eligibleRows = schemaFilter
+    ? allEligibleFormatted.filter((s) => s.featureSchemaVersion === schemaFilter)
+    : allEligibleFormatted;
+
+  const distinctSchemas = Array.from(new Set(eligibleRows.map((s) => s.featureSchemaVersion)));
+  const hasMixedSchemas = distinctSchemas.length > 1;
+  const exclusionSummary = Object.entries(exclusionCounts)
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([code, count]) => `${code}:${count}`)
+    .join(',');
+  const eligibilityMeta = {
+    policyVersion: TRAINING_ELIGIBILITY_POLICY_VERSION,
+    enforced: true as const,
+    eligibleCount: eligibleRows.length,
+    excludedCount,
+    exclusionSummary,
+  };
 
   if (params.format === 'jsonl') {
-    const lines = formatted.map((s) =>
+    const lines = eligibleRows.map((s) =>
       JSON.stringify({
         id: s.id,
         subjectCode: s.subjectCode,
@@ -349,6 +600,8 @@ export async function exportNeuralDataset(params: {
         verified: Boolean(s.verifiedById),
         samplingRateHz: s.samplingRateHz,
         channelsCount: s.channelsCount,
+        engineSource: s.engineSource,
+        featureSchemaVersion: s.featureSchemaVersion,
         biomarkers: {
           dar: s.dar,
           bsi: s.bsi,
@@ -365,12 +618,15 @@ export async function exportNeuralDataset(params: {
       contentType: 'application/x-ndjson; charset=utf-8',
       filename: 'neurolink_neural_db.jsonl',
       body: lines.join('\n') + (lines.length ? '\n' : ''),
+      distinctSchemas,
+      hasMixedSchemas,
+      eligibilityMeta,
     };
   }
 
   const maxFeatures = Math.max(
     80,
-    ...formatted.map((s) => (Array.isArray(s.featureVector) ? s.featureVector.length : 0)),
+    ...eligibleRows.map((s) => (Array.isArray(s.featureVector) ? s.featureVector.length : 0)),
   );
   const featureHeaders = Array.from({ length: maxFeatures }, (_, i) => `f${i}`);
   const header = [
@@ -387,11 +643,13 @@ export async function exportNeuralDataset(params: {
     'pri',
     'wpli',
     'tpa_lockout',
+    'engine_source',
+    'feature_schema_version',
     ...featureHeaders,
   ].join(',');
 
   const csvLines = [header];
-  for (const s of formatted) {
+  for (const s of eligibleRows) {
     const vec = Array.from({ length: maxFeatures }, (_, idx) => {
       const val = s.featureVector[idx];
       return typeof val === 'number' && Number.isFinite(val) ? val : 0;
@@ -410,6 +668,8 @@ export async function exportNeuralDataset(params: {
       s.pri,
       s.wpli,
       s.tpaLockoutTriggered,
+      s.engineSource,
+      s.featureSchemaVersion,
       ...vec,
     ];
     csvLines.push(cells.map(escapeCsvCell).join(','));
@@ -419,5 +679,8 @@ export async function exportNeuralDataset(params: {
     contentType: 'text/csv; charset=utf-8',
     filename: 'neurolink_neural_db.csv',
     body: csvLines.join('\n') + '\n',
+    distinctSchemas,
+    hasMixedSchemas,
+    eligibilityMeta,
   };
 }

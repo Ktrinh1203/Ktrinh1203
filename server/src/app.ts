@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import express from 'express';
 import cors from 'cors';
 import helmet from 'helmet';
@@ -6,10 +7,11 @@ import path from 'node:path';
 import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { env } from './config/env.js';
+import { runWithCorrelationId } from './modules/state-store/shadow-verifier.js';
 import { loadSession } from './middleware/auth.js';
 import { csrfProtection, CSRF_HEADER, isAllowedOrigin } from './middleware/csrf.js';
 import { errorHandler, notFoundHandler } from './middleware/errorHandler.js';
-import { globalLimiter } from './middleware/rateLimit.js';
+import { globalLimiter, ingestLimiter, staticLimiter } from './middleware/rateLimit.js';
 import { authRouter } from './modules/auth/auth.routes.js';
 import { usersRouter } from './modules/users/users.routes.js';
 import { postsRouter } from './modules/posts/posts.routes.js';
@@ -48,6 +50,13 @@ const WORKSTATION_CSP = [
   "connect-src 'self' http://127.0.0.1:* http://localhost:*",
 ].join('; ');
 
+const SENSITIVE_QUERY_PARAM_RE =
+  /([?&](?:key|token|secret|password|sig|signature|apiKey|api_key)=)[^&#]*/gi;
+
+function redactUrlForLog(rawUrl: string): string {
+  return rawUrl.replace(SENSITIVE_QUERY_PARAM_RE, '$1[REDACTED]');
+}
+
 export function createApp() {
   const app = express();
 
@@ -55,12 +64,18 @@ export function createApp() {
   // Behind a reverse proxy in production, req.ip must come from X-Forwarded-For.
   app.set('trust proxy', env.NODE_ENV === 'production' ? 1 : false);
 
+  app.use((req, _res, next) => {
+    const cid = req.header('x-request-id') || randomUUID();
+    runWithCorrelationId(cid, () => next());
+  });
+
   if (env.NODE_ENV !== 'test') {
     app.use((req, res, next) => {
       const start = Date.now();
       res.on('finish', () => {
         const ms = Date.now() - start;
-        console.log(`[http] ${req.method} ${req.originalUrl || req.url} ${res.statusCode} (${ms}ms)`);
+        const safeUrl = redactUrlForLog(req.originalUrl || req.url);
+        console.log(`[http] ${req.method} ${safeUrl} ${res.statusCode} (${ms}ms)`);
       });
       next();
     });
@@ -68,15 +83,16 @@ export function createApp() {
 
   app.use(helmet({ crossOriginResourcePolicy: { policy: 'cross-origin' } }));
   app.use(
-    cors({
-      origin: (origin, callback) => {
-        // Non-browser clients (no Origin) are allowed; browsers must be whitelisted.
-        if (!origin || isAllowedOrigin(origin)) return callback(null, true);
-        return callback(null, false);
-      },
-      credentials: true,
-      methods: ['GET', 'POST', 'PATCH', 'DELETE'],
-      allowedHeaders: ['Content-Type', CSRF_HEADER, 'X-Payment-Signature', 'X-NodeRed-Secret', 'X-Device-Key'],
+    cors<express.Request>((req, callback) => {
+      const origin = req.get('origin');
+      // Non-browser clients (no Origin) are allowed; browsers must satisfy isAllowedOrigin.
+      const allowed = !origin || isAllowedOrigin(origin, req);
+      callback(null, {
+        origin: allowed,
+        credentials: true,
+        methods: ['GET', 'POST', 'PATCH', 'DELETE'],
+        allowedHeaders: ['Content-Type', CSRF_HEADER, 'X-Payment-Signature', 'X-NodeRed-Secret', 'X-Device-Key'],
+      });
     }),
   );
   app.use(
@@ -90,9 +106,9 @@ export function createApp() {
   app.use(cookieParser());
 
   // Static uploads directory
-  app.use('/uploads', express.static(path.resolve(env.UPLOAD_DIR)));
+  app.use('/uploads', staticLimiter, express.static(path.resolve(env.UPLOAD_DIR)));
 
-  app.get('/clinical-workstation', (_req, res) => {
+  app.get('/clinical-workstation', staticLimiter, (_req, res) => {
     res.setHeader('Content-Security-Policy', WORKSTATION_CSP);
     if (!existsSync(WORKSTATION_HTML_PATH)) {
       res.status(404).send('<h1>Trạm Điện Não Định Lượng qEEG chưa sẵn sàng.</h1>');
@@ -102,7 +118,7 @@ export function createApp() {
   });
 
   // Hardware & Node-RED gateway ingestion mounted BEFORE globalLimiter, session & CSRF middleware
-  app.use('/api/devices/ingest', devicesIngestRouter);
+  app.use('/api/devices/ingest', ingestLimiter, devicesIngestRouter);
 
   app.use(globalLimiter);
 

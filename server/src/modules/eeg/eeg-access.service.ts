@@ -1,268 +1,150 @@
 import { randomUUID } from 'node:crypto';
-import fs from 'node:fs';
-import path from 'node:path';
+import type { Prisma } from '@prisma/client';
 import { prisma } from '../../lib/prisma.js';
-import { AppError, badRequest, forbidden, notFound } from '../../lib/errors.js';
+import { AppError, badRequest, notFound } from '../../lib/errors.js';
 import { assertVerifiedProfessional } from '../contributions/contributions.service.js';
+import {
+  DATASET_ID_FORMAT_REGEX,
+  datasetIdSchema,
+  type ConsentedProfessionalEntry,
+  type CreateEegDatasetRepoInput,
+  type EegAccessHistoryEntry,
+  type EegDatasetRecord,
+  type IEegDatasetRepository,
+} from '../state-store/eeg-dataset.repository.js';
+import { PrismaEegDatasetRepository } from '../state-store/prisma-eeg-dataset.repository.js';
+import {
+  getEegDatasetRepository,
+  getStateStoreBundle,
+  getStateStoreConfig,
+} from '../state-store/state-store.registry.js';
 
-export interface ConsentedProfessionalEntry {
-  userId: string;
-  username: string;
-  displayName: string;
-  title: string;
-  specialty: string;
-  grantedAt: string;
-}
-
-export interface EegAccessHistoryEntry {
-  id: string;
-  action: 'DATASET_REGISTERED' | 'CONSENT_GRANTED' | 'CONSENT_REVOKED' | 'DATASET_ACCESSED';
-  actorUsername: string;
-  actorDisplayName: string;
-  targetProfessional?: string;
-  timestamp: string;
-  note: string;
-}
-
-export interface EegDatasetRecord {
-  id: string;
-  ownerId: string;
-  ownerUsername: string;
-  patientCode: string;
-  title: string;
-  date: string;
-  duration: string;
-  samplingRate: string;
-  channelsCount: number;
-  montage: string;
-  filter: string;
-  status: 'ANALYZED' | 'REVIEW_PENDING' | 'RAW_RECORDING';
-  clinicalNote: string;
-  consentedProfessionals: ConsentedProfessionalEntry[];
-  accessHistory: EegAccessHistoryEntry[];
-}
-
-const MAX_ACCESS_HISTORY_ENTRIES = 100;
-const STORAGE_STATE_DIR = fs.existsSync(path.resolve('server/src'))
-  ? path.resolve('server/storage/state')
-  : path.resolve('storage/state');
-const EEG_STATE_FILE = path.join(STORAGE_STATE_DIR, 'eeg_datasets.json');
-
-const datasetStore = new Map<string, EegDatasetRecord>();
-let defaultsSeeded = false;
-
-function isPersistenceEnabled(): boolean {
-  return process.env.NODE_ENV !== 'test';
-}
-
-function capAccessHistory(dataset: EegDatasetRecord): void {
-  if (dataset.accessHistory.length > MAX_ACCESS_HISTORY_ENTRIES) {
-    dataset.accessHistory.length = MAX_ACCESS_HISTORY_ENTRIES;
-  }
-}
-
-function appendAccessHistory(dataset: EegDatasetRecord, entry: EegAccessHistoryEntry): void {
-  dataset.accessHistory.unshift(entry);
-  capAccessHistory(dataset);
-}
-
-function persistDatasetStore(): void {
-  if (!isPersistenceEnabled()) return;
-  const tempFile = `${EEG_STATE_FILE}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`;
-  try {
-    fs.mkdirSync(path.dirname(EEG_STATE_FILE), { recursive: true });
-    const payload = JSON.stringify(Array.from(datasetStore.values()), null, 2);
-    fs.writeFileSync(tempFile, payload, 'utf8');
-    fs.renameSync(tempFile, EEG_STATE_FILE);
-  } catch {
-    try {
-      if (fs.existsSync(tempFile)) fs.unlinkSync(tempFile);
-    } catch {
-      // Ignore temp cleanup failure
-    }
-  }
-}
-
-function buildDefaultDatasets(): EegDatasetRecord[] {
-  return [
-    {
-      id: 'rec-01',
-      ownerId: 'seed-owner-hoa',
-      ownerUsername: 'hoa_health',
-      patientCode: 'BN-****84 (Ẩn danh)',
-      title: 'Ghi điện não đồ bề mặt: Thử nghiệm kích thích vận động tinh tay phải (Motor Imagery)',
-      date: '04/11/2026 09:15',
-      duration: '18 phút 42 giây',
-      samplingRate: '250 Hz',
-      channelsCount: 8,
-      montage: 'Hệ thống quốc tế 10-20 (C3, C4, Cz, Fz, Pz, F3, F4, Oz)',
-      filter: 'Dải thông 0.5 - 70 Hz · Bộ lọc khuyết 50 Hz Notch',
-      status: 'ANALYZED',
-      clinicalNote:
-        'Phát hiện sự giảm đồng bộ liên quan đến sự kiện (ERD) rõ rệt tại đạo trình C3 trong dải sóng Mu (8-12 Hz) và Beta (18-24 Hz) khi bệnh nhân tưởng tượng nắm bàn tay phải.',
-      consentedProfessionals: [
-        {
-          userId: 'seed-dr-minh',
-          username: 'dr_minh',
-          displayName: 'BS. CKII Nguyễn Văn Minh',
-          title: 'Bác sĩ Chuyên khoa II Thần kinh',
-          specialty: 'Thần kinh học lâm sàng',
-          grantedAt: '2026-11-04T09:20:00.000Z',
-        },
-        {
-          userId: 'seed-prof-lan',
-          username: 'prof_lan',
-          displayName: 'PGS. TS. Trần Mai Lan',
-          title: 'Phó Giáo sư, Trưởng phòng thí nghiệm BCI',
-          specialty: 'Khoa học thần kinh tính toán',
-          grantedAt: '2026-11-04T09:25:00.000Z',
-        },
-      ],
-      accessHistory: [
-        {
-          id: 'hist-01',
-          action: 'DATASET_REGISTERED',
-          actorUsername: 'hoa_health',
-          actorDisplayName: 'Nguyễn Thanh Hoa',
-          timestamp: '2026-11-04T09:15:00.000Z',
-          note: 'Tải lên bản ghi điện não đồ cá nhân (8 kênh, 250 Hz)',
-        },
-        {
-          id: 'hist-02',
-          action: 'CONSENT_GRANTED',
-          actorUsername: 'hoa_health',
-          actorDisplayName: 'Nguyễn Thanh Hoa',
-          targetProfessional: 'BS. CKII Nguyễn Văn Minh (@dr_minh)',
-          timestamp: '2026-11-04T09:20:00.000Z',
-          note: 'Chủ sở hữu dữ liệu cấp quyền đọc bản ghi lâm sàng',
-        },
-      ],
-    },
-    {
-      id: 'rec-02',
-      ownerId: 'seed-owner-hoa',
-      ownerUsername: 'hoa_health',
-      patientCode: 'BN-****29 (Ẩn danh)',
-      title: 'Đánh giá hoạt động điện não giấc ngủ ban đêm & Động kinh thùy thái dương',
-      date: '31/10/2026 22:40',
-      duration: '45 phút',
-      samplingRate: '500 Hz',
-      channelsCount: 16,
-      montage: 'Hệ thống quốc tế 10-20 chuẩn lưỡng cực',
-      filter: '0.1 - 100 Hz · Notch 50 Hz',
-      status: 'REVIEW_PENDING',
-      clinicalNote:
-        'Xuất hiện rải rác phức hợp nhọn - sóng chậm đồng thì vùng thái dương - đỉnh bán cầu trái trong pha ngủ sâu N3.',
-      consentedProfessionals: [
-        {
-          userId: 'seed-dr-minh',
-          username: 'dr_minh',
-          displayName: 'BS. CKII Nguyễn Văn Minh',
-          title: 'Bác sĩ Chuyên khoa II Thần kinh',
-          specialty: 'Thần kinh học lâm sàng',
-          grantedAt: '2026-10-31T22:45:00.000Z',
-        },
-      ],
-      accessHistory: [
-        {
-          id: 'hist-03',
-          action: 'CONSENT_GRANTED',
-          actorUsername: 'hoa_health',
-          actorDisplayName: 'Nguyễn Thanh Hoa',
-          targetProfessional: 'BS. CKII Nguyễn Văn Minh (@dr_minh)',
-          timestamp: '2026-10-31T22:45:00.000Z',
-          note: 'Cấp quyền riêng cho BS. Nguyễn Văn Minh hội chẩn giấc ngủ N3',
-        },
-      ],
-    },
-    {
-      id: 'rec-03',
-      ownerId: 'seed-owner-tuan',
-      ownerUsername: 'tuan_bme',
-      patientCode: 'BN-****12 (Ẩn danh)',
-      title: 'Tập dữ liệu EEG thô: Giao diện Não - Máy tính (BCI P300 Speller Trial)',
-      date: '28/10/2026 14:20',
-      duration: '12 phút 10 giây',
-      samplingRate: '250 Hz',
-      channelsCount: 8,
-      montage: 'Fz, Cz, P3, Pz, P4, Oz, O1, O2',
-      filter: '0.5 - 30 Hz',
-      status: 'RAW_RECORDING',
-      clinicalNote:
-        'Sóng dương P300 xuất hiện biên độ đỉnh ~12 µV sau kích thích thị giác 320ms tại điện cực Pz.',
-      consentedProfessionals: [
-        {
-          userId: 'seed-prof-lan',
-          username: 'prof_lan',
-          displayName: 'PGS. TS. Trần Mai Lan',
-          title: 'Phó Giáo sư, Trưởng phòng thí nghiệm BCI',
-          specialty: 'Khoa học thần kinh tính toán',
-          grantedAt: '2026-10-28T14:25:00.000Z',
-        },
-      ],
-      accessHistory: [
-        {
-          id: 'hist-04',
-          action: 'CONSENT_GRANTED',
-          actorUsername: 'tuan_bme',
-          actorDisplayName: 'Lê Quốc Tuấn',
-          targetProfessional: 'PGS. TS. Trần Mai Lan (@prof_lan)',
-          timestamp: '2026-10-28T14:25:00.000Z',
-          note: 'Chia sẻ tập dữ liệu thử nghiệm P300 cho giảng viên hướng dẫn',
-        },
-      ],
-    },
-  ];
-}
-
-function ensureDefaultsSeeded() {
-  if (defaultsSeeded) return;
-  let loadedFromDisk = false;
-  if (isPersistenceEnabled() && fs.existsSync(EEG_STATE_FILE)) {
-    try {
-      const raw = fs.readFileSync(EEG_STATE_FILE, 'utf8');
-      const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed) && parsed.length > 0) {
-        for (const rec of parsed as EegDatasetRecord[]) {
-          if (rec && typeof rec.id === 'string') {
-            if (!Array.isArray(rec.consentedProfessionals)) rec.consentedProfessionals = [];
-            if (!Array.isArray(rec.accessHistory)) rec.accessHistory = [];
-            capAccessHistory(rec);
-            datasetStore.set(rec.id, rec);
-          }
-        }
-        loadedFromDisk = datasetStore.size > 0;
-      }
-    } catch {
-      datasetStore.clear();
-    }
-  }
-  if (!loadedFromDisk) {
-    for (const rec of buildDefaultDatasets()) {
-      capAccessHistory(rec);
-      datasetStore.set(rec.id, rec);
-    }
-    persistDatasetStore();
-  }
-  defaultsSeeded = true;
-}
-
-if (isPersistenceEnabled()) {
-  ensureDefaultsSeeded();
-}
+export { DATASET_ID_FORMAT_REGEX, datasetIdSchema };
+export type {
+  ConsentedProfessionalEntry,
+  EegAccessHistoryEntry,
+  EegDatasetRecord,
+};
 
 export function resetEegDatasetStore() {
-  datasetStore.clear();
-  for (const rec of buildDefaultDatasets()) {
-    capAccessHistory(rec);
-    datasetStore.set(rec.id, rec);
-  }
-  defaultsSeeded = true;
-  persistDatasetStore();
+  getEegDatasetRepository().resetForTesting?.();
 }
 
-function isDataOwner(dataset: EegDatasetRecord, user: { id: string; username: string }): boolean {
+export function isDataOwner(
+  dataset: EegDatasetRecord,
+  user: { id: string; username: string },
+): boolean {
   return dataset.ownerId === user.id || dataset.ownerUsername === user.username;
+}
+
+export type DatasetReferencePolicy = 'OWNER_ONLY' | 'OWNER_OR_CONSENTED_VERIFIED_PRO';
+
+export interface AssertDatasetReferenceOptions {
+  datasetId: string;
+  actorUserId: string;
+  policy?: DatasetReferencePolicy;
+  errorCode?: string;
+  errorMessage?: string;
+  tx?: Prisma.TransactionClient;
+  lockForShare?: boolean;
+  repository?: IEegDatasetRepository;
+}
+
+/**
+ * Centralized application-level referential integrity & authorization validator
+ * for any child entity referencing an EegDataset by datasetId.
+ * Returns uniform 403 anti-enumeration error whether missing or unauthorized.
+ */
+export async function assertAuthorizedDatasetReference(
+  options: AssertDatasetReferenceOptions,
+): Promise<EegDatasetRecord> {
+  const trimmed = options.datasetId.trim();
+  if (!DATASET_ID_FORMAT_REGEX.test(trimmed)) {
+    throw new AppError(400, 'INVALID_DATASET_ID', 'Mã bản ghi EEG (datasetId) không hợp lệ.');
+  }
+
+  const policy = options.policy ?? 'OWNER_ONLY';
+  const errorCode = options.errorCode ?? 'DATASET_REFERENCE_FORBIDDEN';
+  const errorMessage =
+    options.errorMessage ??
+    'Bản ghi EEG không tồn tại hoặc bạn không có quyền tham chiếu bản ghi này.';
+  const db = options.tx ?? prisma;
+
+  const actor = await db.user.findUnique({
+    where: { id: options.actorUserId },
+    select: { id: true, username: true },
+  });
+  if (!actor) {
+    throw new AppError(403, errorCode, errorMessage);
+  }
+
+  const resolvedRepo = options.repository ?? getEegDatasetRepository();
+  const isPgMode =
+    getStateStoreBundle().mode === 'postgres' ||
+    getStateStoreConfig().backend === 'postgres';
+
+  let dataset: EegDatasetRecord | null;
+  if (options.tx && resolvedRepo instanceof PrismaEegDatasetRepository) {
+    dataset = await resolvedRepo.findByIdWithTransaction(options.tx, trimmed, {
+      lockForShare: options.lockForShare ?? true,
+    });
+  } else if (options.tx && !options.repository && isPgMode) {
+    dataset = await new PrismaEegDatasetRepository(prisma).findByIdWithTransaction(
+      options.tx,
+      trimmed,
+      { lockForShare: options.lockForShare ?? true },
+    );
+  } else {
+    dataset = await resolvedRepo.findById(trimmed);
+  }
+
+  if (!dataset) {
+    throw new AppError(403, errorCode, errorMessage);
+  }
+
+  if (policy === 'OWNER_ONLY') {
+    if (!isDataOwner(dataset, actor)) {
+      throw new AppError(403, errorCode, errorMessage);
+    }
+    return dataset;
+  }
+
+  if (isDataOwner(dataset, actor)) {
+    return dataset;
+  }
+
+  try {
+    await assertVerifiedProfessional(options.actorUserId);
+  } catch {
+    throw new AppError(403, errorCode, errorMessage);
+  }
+
+  if (!hasActiveConsent(dataset, actor)) {
+    throw new AppError(403, errorCode, errorMessage);
+  }
+
+  return dataset;
+}
+
+/**
+ * Read-only dataset ownership check for Data Bank listing publication.
+ * Does NOT log a DATASET_ACCESSED event.
+ */
+export async function assertDatasetOwnershipForListing(
+  datasetId: string,
+  authorId: string,
+  options?: { tx?: Prisma.TransactionClient },
+): Promise<void> {
+  await assertAuthorizedDatasetReference({
+    datasetId,
+    actorUserId: authorId,
+    policy: 'OWNER_ONLY',
+    errorCode: 'DATA_OWNER_CONSENT_REQUIRED',
+    errorMessage:
+      'Chỉ chủ sở hữu dữ liệu gốc (hoặc người có đồng thuận hợp lệ) mới được phép đăng bán/công bố bộ dữ liệu EEG này.',
+    tx: options?.tx,
+    lockForShare: Boolean(options?.tx),
+  });
 }
 
 function hasActiveConsent(
@@ -278,43 +160,50 @@ function hasActiveConsent(
  * Lists personal EEG datasets owned by the authenticated user (General Mode: My EEG).
  */
 export async function getMyPersonalDatasets(userId: string) {
-  ensureDefaultsSeeded();
   const user = await prisma.user.findUnique({ where: { id: userId } });
   if (!user) throw notFound('User not found');
 
-  const owned = Array.from(datasetStore.values()).filter((d) => isDataOwner(d, user));
-  return owned;
+  const repo = getEegDatasetRepository();
+  return repo.listByOwner({ id: user.id, username: user.username });
+}
+
+export interface PersonalDatasetCreateInput {
+  title: string;
+  duration?: string;
+  samplingRate?: string;
+  channelsCount?: number;
+  montage?: string;
+  filter?: string;
+  clinicalNote?: string;
 }
 
 /**
- * Registers a new personal EEG dataset record owned by the authenticated user.
- * Starts with zero consented professionals (explicit consent required before any professional can view).
+ * Builds normalized personal EEG dataset repository input for reuse across
+ * standard creation and atomic qEEG platform save transactions.
  */
-export async function createPersonalDataset(
+export async function preparePersonalDatasetCreateInput(
   userId: string,
-  input: {
-    title: string;
-    duration?: string;
-    samplingRate?: string;
-    channelsCount?: number;
-    montage?: string;
-    filter?: string;
-    clinicalNote?: string;
-  },
-) {
-  ensureDefaultsSeeded();
-  const user = await prisma.user.findUnique({ where: { id: userId } });
+  input: PersonalDatasetCreateInput,
+  opts?: { strictPersist?: boolean; tx?: Prisma.TransactionClient },
+): Promise<CreateEegDatasetRepoInput> {
+  const db = opts?.tx ?? prisma;
+  const user = await db.user.findUnique({ where: { id: userId } });
   if (!user) throw notFound('User not found');
 
+  const now = new Date();
   const id = `rec-${randomUUID().slice(0, 8)}`;
-  const nowIso = new Date().toISOString();
-  const record: EegDatasetRecord = {
+
+  return {
     id,
-    ownerId: user.id,
-    ownerUsername: user.username,
+    owner: {
+      id: user.id,
+      username: user.username,
+      displayName: user.displayName,
+    },
     patientCode: `BN-****${Math.floor(10 + Math.random() * 89)} (Ẩn danh)`,
     title: input.title.trim(),
-    date: new Date().toLocaleDateString('vi-VN'),
+    date: now.toLocaleDateString('vi-VN'),
+    recordedAt: now,
     duration: input.duration || '15 phút 00 giây',
     samplingRate: input.samplingRate || '250 Hz',
     channelsCount: input.channelsCount ?? 8,
@@ -324,22 +213,39 @@ export async function createPersonalDataset(
     clinicalNote:
       input.clinicalNote ||
       'Bản ghi điện não đồ cá nhân mới tải lên. Chờ chủ sở hữu cấp quyền cho bác sĩ chuyên khoa đọc kết quả.',
-    consentedProfessionals: [],
-    accessHistory: [
-      {
-        id: `hist-${randomUUID().slice(0, 8)}`,
-        action: 'DATASET_REGISTERED',
-        actorUsername: user.username,
-        actorDisplayName: user.displayName,
-        timestamp: nowIso,
-        note: 'Người dùng tạo bản ghi EEG cá nhân (Mặc định khoá riêng tư 100%)',
-      },
-    ],
+    registrationNote: 'Người dùng tạo bản ghi EEG cá nhân (Mặc định khoá riêng tư 100%)',
+    registeredAt: now,
+    ...(opts?.strictPersist !== undefined ? { strictPersist: opts.strictPersist } : {}),
   };
+}
 
-  datasetStore.set(id, record);
-  persistDatasetStore();
-  return record;
+/**
+ * Registers a new personal EEG dataset record owned by the authenticated user.
+ * Starts with zero consented professionals (explicit consent required before any professional can view).
+ */
+export async function createPersonalDataset(
+  userId: string,
+  input: PersonalDatasetCreateInput,
+  opts?: { strictPersist?: boolean },
+) {
+  const repoInput = await preparePersonalDatasetCreateInput(userId, input, opts);
+  return getEegDatasetRepository().create(repoInput);
+}
+
+/**
+ * Idempotent compensation for non-transactional stores (e.g. JSON) when a downstream
+ * save step fails after personal dataset creation.
+ */
+export async function compensateCreatedPersonalDataset(
+  datasetId: string,
+  ownerId: string,
+): Promise<boolean> {
+  return (
+    (await getEegDatasetRepository().removeUnreferencedForCompensation?.({
+      datasetId,
+      ownerId,
+    })) ?? false
+  );
 }
 
 /**
@@ -352,24 +258,22 @@ export async function createPersonalDataset(
  *    (or datasets owned by the professional themselves) are returned.
  */
 export async function getWorkspaceDatasetsForProfessional(userId: string) {
-  ensureDefaultsSeeded();
   // Independent backend verification check (ignores frontend mode state)
   await assertVerifiedProfessional(userId);
 
   const user = await prisma.user.findUnique({ where: { id: userId } });
   if (!user) throw notFound('User not found');
 
-  return Array.from(datasetStore.values()).filter(
-    (d) => isDataOwner(d, user) || hasActiveConsent(d, user),
-  );
+  const repo = getEegDatasetRepository();
+  return repo.listAccessibleByProfessional({ id: user.id, username: user.username });
 }
 
 /**
  * Retrieves a single EEG dataset by ID, enforcing strict ownership or verified professional + explicit consent.
  */
 export async function getDatasetByIdWithConsentCheck(datasetId: string, userId: string) {
-  ensureDefaultsSeeded();
-  const dataset = datasetStore.get(datasetId);
+  const repo = getEegDatasetRepository();
+  const dataset = await repo.findById(datasetId);
   if (!dataset) throw notFound('Bản ghi EEG không tồn tại');
 
   const user = await prisma.user.findUnique({ where: { id: userId } });
@@ -393,17 +297,16 @@ export async function getDatasetByIdWithConsentCheck(datasetId: string, userId: 
   }
 
   // Record access in immutable dataset history
-  appendAccessHistory(dataset, {
-    id: `hist-${randomUUID().slice(0, 8)}`,
-    action: 'DATASET_ACCESSED',
-    actorUsername: user.username,
-    actorDisplayName: user.displayName,
-    timestamp: new Date().toISOString(),
+  return repo.recordProfessionalAccess({
+    datasetId,
+    actor: {
+      id: user.id,
+      username: user.username,
+      displayName: user.displayName,
+    },
+    occurredAt: new Date(),
     note: `Chuyên gia @${user.username} đã truy cập xem đạo trình EEG theo uỷ quyền`,
   });
-  persistDatasetStore();
-
-  return dataset;
 }
 
 /**
@@ -415,8 +318,8 @@ export async function grantDatasetConsent(
   actorUserId: string,
   professionalUsernameOrId: string,
 ) {
-  ensureDefaultsSeeded();
-  const dataset = datasetStore.get(datasetId);
+  const repo = getEegDatasetRepository();
+  const dataset = await repo.findById(datasetId);
   if (!dataset) throw notFound('Bản ghi EEG không tồn tại');
 
   const actor = await prisma.user.findUnique({ where: { id: actorUserId } });
@@ -455,30 +358,27 @@ export async function grantDatasetConsent(
     );
   }
 
-  const alreadyConsented = hasActiveConsent(dataset, targetUser);
-  if (!alreadyConsented) {
-    dataset.consentedProfessionals.push({
-      userId: targetUser.id,
+  if (hasActiveConsent(dataset, targetUser)) {
+    return dataset;
+  }
+
+  return repo.grantConsent({
+    datasetId,
+    actor: {
+      id: actor.id,
+      username: actor.username,
+      displayName: actor.displayName,
+    },
+    grantee: {
+      id: targetUser.id,
       username: targetUser.username,
       displayName: targetUser.displayName,
       title: verifiedProfile.title,
       specialty: verifiedProfile.specialty,
-      grantedAt: new Date().toISOString(),
-    });
-
-    appendAccessHistory(dataset, {
-      id: `hist-${randomUUID().slice(0, 8)}`,
-      action: 'CONSENT_GRANTED',
-      actorUsername: actor.username,
-      actorDisplayName: actor.displayName,
-      targetProfessional: `${targetUser.displayName} (@${targetUser.username})`,
-      timestamp: new Date().toISOString(),
-      note: `Chủ sở hữu dữ liệu cấp quyền truy cập cho ${verifiedProfile.title} ${targetUser.displayName}`,
-    });
-    persistDatasetStore();
-  }
-
-  return dataset;
+    },
+    grantedAt: new Date(),
+    note: `Chủ sở hữu dữ liệu cấp quyền truy cập cho ${verifiedProfile.title} ${targetUser.displayName}`,
+  });
 }
 
 /**
@@ -490,8 +390,8 @@ export async function revokeDatasetConsent(
   actorUserId: string,
   professionalUsernameOrId: string,
 ) {
-  ensureDefaultsSeeded();
-  const dataset = datasetStore.get(datasetId);
+  const repo = getEegDatasetRepository();
+  const dataset = await repo.findById(datasetId);
   if (!dataset) throw notFound('Bản ghi EEG không tồn tại');
 
   const actor = await prisma.user.findUnique({ where: { id: actorUserId } });
@@ -505,31 +405,25 @@ export async function revokeDatasetConsent(
     );
   }
 
-  const beforeCount = dataset.consentedProfessionals.length;
+  const targetLower = professionalUsernameOrId.toLowerCase();
   const removedTarget = dataset.consentedProfessionals.find(
     (c) =>
-      c.userId === professionalUsernameOrId ||
-      c.username.toLowerCase() === professionalUsernameOrId.toLowerCase(),
+      c.userId === professionalUsernameOrId || c.username.toLowerCase() === targetLower,
   );
 
-  dataset.consentedProfessionals = dataset.consentedProfessionals.filter(
-    (c) =>
-      c.userId !== professionalUsernameOrId &&
-      c.username.toLowerCase() !== professionalUsernameOrId.toLowerCase(),
-  );
-
-  if (dataset.consentedProfessionals.length < beforeCount && removedTarget) {
-    appendAccessHistory(dataset, {
-      id: `hist-${randomUUID().slice(0, 8)}`,
-      action: 'CONSENT_REVOKED',
-      actorUsername: actor.username,
-      actorDisplayName: actor.displayName,
-      targetProfessional: `${removedTarget.displayName} (@${removedTarget.username})`,
-      timestamp: new Date().toISOString(),
-      note: `Chủ sở hữu dữ liệu đã thu hồi quyền truy cập của @${removedTarget.username}`,
-    });
-    persistDatasetStore();
+  if (!removedTarget) {
+    return dataset;
   }
 
-  return dataset;
+  return repo.revokeConsent({
+    datasetId,
+    actor: {
+      id: actor.id,
+      username: actor.username,
+      displayName: actor.displayName,
+    },
+    professionalIdOrUsername: professionalUsernameOrId,
+    revokedAt: new Date(),
+    note: `Chủ sở hữu dữ liệu đã thu hồi quyền truy cập của @${removedTarget.username}`,
+  });
 }

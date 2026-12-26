@@ -14,6 +14,7 @@ import { eegDatasetsApi } from '../api/endpoints';
 import { ApiError } from '../api/client';
 import type { EegDatasetRecord } from '../api/types';
 import { Alert, Button, Card, Input, cn } from '../components/ui';
+import { ErrorBoundary } from '../components/ui/ErrorBoundary';
 import { useMode } from '../context/ModeContext';
 import { useAuth } from '../features/auth/AuthContext';
 import { BrainWaveformViewer } from '../features/eeg/BrainWaveformViewer';
@@ -571,7 +572,8 @@ export function EEGHubPage() {
         </nav>
       </header>
 
-      {/* TAB 1: qEEG Studio (Physician) / Abstracted Patient View (General User) */}
+      <ErrorBoundary compact resetKey={activeTab} label="Khu vực hiển thị EEG">
+        {/* TAB 1: qEEG Studio (Physician) / Abstracted Patient View (General User) */}
       {activeTab === 'qeeg' && (
         <QeegStudioPanel
           isProfessional={isProfessional}
@@ -1082,6 +1084,7 @@ export function EEGHubPage() {
       {isProfessional && activeTab === 'neural-db' && (
         <NeuralDatabasePanel isProfessional={isProfessional} />
       )}
+      </ErrorBoundary>
     </div>
   );
 }

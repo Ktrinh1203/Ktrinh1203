@@ -65,6 +65,12 @@ export function DataBankMarketplacePanel({ isProfessional = false }: DataBankMar
   const [meanWpli, setMeanWpli] = useState('0.34');
   const [dominantBand, setDominantBand] = useState('Delta (0.5–4 Hz)');
   const [payloadCsv, setPayloadCsv] = useState(SAMPLE_CSV_TEMPLATE);
+  const [csvTruncationInfo, setCsvTruncationInfo] = useState<{
+    originalChars: number;
+    keptChars: number;
+    filename: string;
+  } | null>(null);
+  const [deidentifiedConfirmed, setDeidentifiedConfirmed] = useState(false);
 
   const listingsQuery = useQuery({
     queryKey: ['databank-listings', categoryFilter, searchTerm.trim()],
@@ -77,7 +83,7 @@ export function DataBankMarketplacePanel({ isProfessional = false }: DataBankMar
   });
 
   const walletQuery = useQuery({
-    queryKey: ['rewards-wallet', user?.id],
+    queryKey: ['my-wallet'],
     queryFn: () => rewardsApi.getWallet(),
     enabled: Boolean(user),
   });
@@ -91,7 +97,7 @@ export function DataBankMarketplacePanel({ isProfessional = false }: DataBankMar
   const claimGrantMutation = useMutation({
     mutationFn: () => rewardsApi.claimOnboardingGrant(),
     onSuccess: (res) => {
-      queryClient.invalidateQueries({ queryKey: ['rewards-wallet'] });
+      queryClient.invalidateQueries({ queryKey: ['my-wallet'] });
       setFeedback({
         tone: res.granted ? 'success' : 'info',
         text: res.granted
@@ -109,7 +115,7 @@ export function DataBankMarketplacePanel({ isProfessional = false }: DataBankMar
     onSuccess: (res) => {
       setConfirmPurchaseId(null);
       queryClient.invalidateQueries({ queryKey: ['databank-listings'] });
-      queryClient.invalidateQueries({ queryKey: ['rewards-wallet'] });
+      queryClient.invalidateQueries({ queryKey: ['my-wallet'] });
       setFeedback({
         tone: 'success',
         text: `Đã mở khóa "${sanitizeClinicalDisplayText(res.listing.title)}". Số dư còn lại: ${res.remainingBalance} Credit. Bạn có thể tải bảng số liệu ngay.`,
@@ -147,6 +153,8 @@ export function DataBankMarketplacePanel({ isProfessional = false }: DataBankMar
       setTitle('');
       setSummary('');
       setMethodologyNote('');
+      setCsvTruncationInfo(null);
+      setDeidentifiedConfirmed(false);
       queryClient.invalidateQueries({ queryKey: ['databank-listings'] });
       setFeedback({
         tone: 'success',
@@ -190,11 +198,42 @@ export function DataBankMarketplacePanel({ isProfessional = false }: DataBankMar
     const file = e.target.files?.[0];
     if (!file) return;
     const text = await file.text();
-    setPayloadCsv(text.slice(0, 120_000));
+    if (!text.trim()) {
+      setFeedback({
+        tone: 'error',
+        text: 'Tệp CSV rỗng hoặc không chứa dữ liệu bảng số liệu hợp lệ.',
+      });
+      e.target.value = '';
+      return;
+    }
+    const MAX_DATABANK_CSV_CHARS = 120_000;
+    if (text.length > MAX_DATABANK_CSV_CHARS) {
+      const candidate = text.slice(0, MAX_DATABANK_CSV_CHARS);
+      const lastNewline = candidate.lastIndexOf('\n');
+      const cleanSlice =
+        lastNewline > 0 ? candidate.slice(0, lastNewline).replace(/\r$/, '') : candidate;
+      setPayloadCsv(cleanSlice);
+      setCsvTruncationInfo({
+        originalChars: text.length,
+        keptChars: cleanSlice.length,
+        filename: file.name,
+      });
+    } else {
+      setPayloadCsv(text);
+      setCsvTruncationInfo(null);
+    }
+    e.target.value = '';
   };
 
   const handlePublishSubmit = (e: FormEvent) => {
     e.preventDefault();
+    if (!deidentifiedConfirmed) {
+      setFeedback({
+        tone: 'error',
+        text: 'Vui lòng tích xác nhận bộ dữ liệu đã ẩn danh thông tin cá nhân trước khi đăng lên Kho dữ liệu.',
+      });
+      return;
+    }
     if (title.trim().length < 5 || summary.trim().length < 10 || !payloadCsv.trim()) {
       setFeedback({
         tone: 'error',
@@ -583,9 +622,41 @@ export function DataBankMarketplacePanel({ isProfessional = false }: DataBankMar
                   id="db-pub-csv"
                   rows={4}
                   value={payloadCsv}
-                  onChange={(e) => setPayloadCsv(e.target.value)}
+                  onChange={(e) => {
+                    setPayloadCsv(e.target.value);
+                    if (csvTruncationInfo) setCsvTruncationInfo(null);
+                  }}
                   className="bg-white font-mono text-xs"
                 />
+                {csvTruncationInfo && (
+                  <div
+                    role="status"
+                    className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-[11.5px] text-amber-950"
+                  >
+                    <strong>Cảnh báo cắt gọn CSV:</strong> Tệp{' '}
+                    <span className="font-mono">{csvTruncationInfo.filename}</span> (
+                    {csvTruncationInfo.originalChars.toLocaleString('vi-VN')} ký tự) vượt quá giới hạn 120.000 ký tự nên đã cắt gọn tại ranh giới dòng hoàn chỉnh còn{' '}
+                    {csvTruncationInfo.keptChars.toLocaleString('vi-VN')} ký tự.
+                  </div>
+                )}
+              </div>
+
+              <div className="sm:col-span-6">
+                <label
+                  htmlFor="db-pub-deid"
+                  className="inline-flex items-start gap-2 font-medium text-slate-800 cursor-pointer"
+                >
+                  <input
+                    id="db-pub-deid"
+                    type="checkbox"
+                    checked={deidentifiedConfirmed}
+                    onChange={(e) => setDeidentifiedConfirmed(e.target.checked)}
+                    className="mt-0.5 size-4 rounded border-slate-300 accent-teal-700 text-teal-700 shrink-0"
+                  />
+                  <span>
+                    Tôi xác nhận bộ dữ liệu CSV này đã ẩn danh hoàn toàn thông tin cá nhân (đây là cam kết của người đăng, hệ thống không tự động xóa dữ liệu định danh PHI).
+                  </span>
+                </label>
               </div>
 
               <div className="sm:col-span-6 flex justify-end gap-2 pt-2 border-t border-slate-100">

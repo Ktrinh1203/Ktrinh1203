@@ -243,14 +243,70 @@ function BrainWaveformViewerInner({
     return map;
   }, [channelQuality]);
 
+  const visibleAnnotations = useMemo(() => {
+    if (!annotations || annotations.length === 0) return [];
+    return annotations
+      .map((ann, idx) => ({ ann, idx }))
+      .filter(({ ann }) => ann.endSec >= viewStartSec && ann.startSec <= viewEndSec);
+  }, [annotations, viewStartSec, viewEndSec]);
+
   // Layout geometry: wider sidebar for metadata + safe right margin so calibration bar never clips
   const svgWidth = 920;
   const laneHeight = 56;
-  const topPad = 22;
   const bottomPad = 26;
   const labelWidth = 172;
   const rightPad = 18;
   const plotWidth = svgWidth - labelWidth - rightPad;
+
+  const annotationPillLayout = useMemo(() => {
+    const span = Math.max(windowDurationSec, 0.05);
+    const toX = (t: number) => labelWidth + ((t - viewStartSec) / span) * plotWidth;
+    const maxPillW = Math.min(280, Math.max(120, plotWidth - 8));
+    let row0Right = -Infinity;
+    let row1Right = -Infinity;
+
+    const items = visibleAnnotations.map(({ ann, idx }) => {
+      const clampedStart = Math.max(viewStartSec, ann.startSec);
+      const x1 = toX(clampedStart);
+      const displayLabel =
+        ann.label.length > 42 ? `${ann.label.slice(0, 41).trimEnd()}…` : ann.label;
+      const pillW = Math.min(maxPillW, Math.max(88, displayLabel.length * 6.2 + 18));
+      const pillX = Math.min(
+        labelWidth + plotWidth - pillW - 4,
+        Math.max(labelWidth + 2, x1),
+      );
+
+      let row = 0;
+      if (pillX >= row0Right + 4) {
+        row0Right = pillX + pillW;
+        row = 0;
+      } else if (pillX >= row1Right + 4) {
+        row1Right = pillX + pillW;
+        row = 1;
+      } else if (row0Right <= row1Right) {
+        row0Right = pillX + pillW;
+        row = 0;
+      } else {
+        row1Right = pillX + pillW;
+        row = 1;
+      }
+
+      return {
+        idx,
+        pillW,
+        pillX,
+        pillY: row === 0 ? 3 : 19,
+        displayLabel,
+        hasSecondRow: row === 1,
+      };
+    });
+
+    const hasStackedPills = items.some((item) => item.hasSecondRow);
+    const byIdx = new Map(items.map((item) => [item.idx, item]));
+    return { byIdx, hasStackedPills };
+  }, [visibleAnnotations, viewStartSec, windowDurationSec, labelWidth, plotWidth]);
+
+  const topPad = annotationPillLayout.hasStackedPills ? 36 : 22;
   const svgHeight = topPad + channels.length * laneHeight + bottomPad;
 
   // At gainUv = 50, ±50 uV maps to ±22 px
@@ -734,13 +790,6 @@ function BrainWaveformViewerInner({
     return ticks;
   }, [viewStartSec, viewEndSec, windowDurationSec]);
 
-  const visibleAnnotations = useMemo(() => {
-    if (!annotations || annotations.length === 0) return [];
-    return annotations
-      .map((ann, idx) => ({ ann, idx }))
-      .filter(({ ann }) => ann.endSec >= viewStartSec && ann.startSec <= viewEndSec);
-  }, [annotations, viewStartSec, viewEndSec]);
-
   const activeAnnotation =
     activeAnnotationIdx !== null && annotations?.[activeAnnotationIdx]
       ? annotations[activeAnnotationIdx]!
@@ -1160,8 +1209,16 @@ function BrainWaveformViewerInner({
                 ann.channels && ann.channels.length > 0
                   ? new Set(ann.channels.map((c) => c.trim().toUpperCase()))
                   : null;
-              const pillW = Math.min(130, Math.max(54, ann.label.length * 5.8 + 14));
-              const pillX = Math.min(labelWidth + plotWidth - pillW - 4, Math.max(labelWidth + 2, x1));
+              const pillLayout = annotationPillLayout.byIdx.get(idx);
+              const pillW =
+                pillLayout?.pillW ?? Math.min(280, Math.max(88, ann.label.length * 6.2 + 18));
+              const pillX =
+                pillLayout?.pillX ??
+                Math.min(labelWidth + plotWidth - pillW - 4, Math.max(labelWidth + 2, x1));
+              const pillY = pillLayout?.pillY ?? 3;
+              const displayLabel =
+                pillLayout?.displayLabel ??
+                (ann.label.length > 42 ? `${ann.label.slice(0, 41).trimEnd()}…` : ann.label);
 
               return (
                 <g
@@ -1220,9 +1277,9 @@ function BrainWaveformViewerInner({
                   {/* Top rim label pill */}
                   <rect
                     x={pillX}
-                    y={3}
+                    y={pillY}
                     width={pillW}
-                    height={15}
+                    height={14}
                     rx={3}
                     fill={style.pillBg}
                     stroke={style.stroke}
@@ -1230,13 +1287,13 @@ function BrainWaveformViewerInner({
                   />
                   <text
                     x={pillX + 5}
-                    y={13.5}
+                    y={pillY + 10}
                     fill={style.pillText}
                     fontSize={8.5}
                     fontWeight={700}
                     fontFamily="Plus Jakarta Sans, sans-serif"
                   >
-                    {ann.label.length > 20 ? `${ann.label.slice(0, 19)}…` : ann.label}
+                    {displayLabel}
                   </text>
                 </g>
               );

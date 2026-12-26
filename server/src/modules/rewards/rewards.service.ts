@@ -1,6 +1,6 @@
-import { Prisma } from '@prisma/client';
+import { Prisma, type RedemptionStatus } from '@prisma/client';
 import { prisma } from '../../lib/prisma.js';
-import { AppError, badRequest, notFound } from '../../lib/errors.js';
+import { AppError, badRequest, conflict, notFound } from '../../lib/errors.js';
 import { assertVerifiedProfessional } from '../contributions/contributions.service.js';
 import { realtimeBus } from '../realtime/realtime.bus.js';
 import {
@@ -342,6 +342,36 @@ export async function adminGetRedemptions(status?: string) {
   });
 }
 
+const ALLOWED_REDEMPTION_TRANSITIONS: Record<
+  RedemptionStatus,
+  Partial<Record<ReviewRedemptionInput['action'], RedemptionStatus>>
+> = {
+  REQUESTED: {
+    APPROVE: 'APPROVED',
+    FULFILL: 'FULFILLED',
+    REJECT: 'REJECTED',
+    CANCEL: 'CANCELLED',
+  },
+  UNDER_REVIEW: {
+    APPROVE: 'APPROVED',
+    REJECT: 'REJECTED',
+    CANCEL: 'CANCELLED',
+  },
+  APPROVED: {
+    FULFILL: 'FULFILLED',
+    REJECT: 'REJECTED',
+    CANCEL: 'CANCELLED',
+  },
+  PROCESSING: {
+    FULFILL: 'FULFILLED',
+    CANCEL: 'CANCELLED',
+  },
+  FULFILLED: {},
+  REJECTED: {},
+  CANCELLED: {},
+  REFUNDED: {},
+};
+
 export async function adminReviewRedemption(
   adminId: string,
   redemptionId: string,
@@ -354,17 +384,40 @@ export async function adminReviewRedemption(
 
   if (!redemption) throw notFound('Yêu cầu đổi thưởng không tồn tại');
 
-  const updated = await prisma.$transaction(async (tx) => {
-    let nextStatus = redemption.status;
+  if (redemption.userId === adminId) {
+    throw new AppError(
+      403,
+      'SELF_APPROVAL_PROHIBITED',
+      'Không thể tự xử lý yêu cầu đổi thưởng của chính mình',
+    );
+  }
 
-    if (input.action === 'APPROVE') {
-      nextStatus = 'APPROVED';
-    } else if (input.action === 'FULFILL') {
-      nextStatus = 'FULFILLED';
-    } else if (input.action === 'REJECT') {
-      nextStatus = 'REJECTED';
-    } else if (input.action === 'CANCEL') {
-      nextStatus = 'CANCELLED';
+  const nextStatus = ALLOWED_REDEMPTION_TRANSITIONS[redemption.status]?.[input.action];
+  if (!nextStatus) {
+    throw conflict(
+      `Không thể thực hiện ${input.action} khi yêu cầu đổi thưởng đang ở trạng thái ${redemption.status}`,
+      'INVALID_REDEMPTION_TRANSITION',
+    );
+  }
+
+  const updated = await prisma.$transaction(async (tx) => {
+    const claimResult = await tx.rewardRedemption.updateMany({
+      where: { id: redemptionId, status: redemption.status },
+      data: {
+        status: nextStatus,
+        adminNote: input.adminNote || null,
+        fulfillmentInfo: input.fulfillmentInfo || null,
+        reviewerId: adminId,
+        reviewedAt: new Date(),
+        fulfilledAt: nextStatus === 'FULFILLED' ? new Date() : redemption.fulfilledAt,
+      },
+    });
+
+    if (claimResult.count === 0) {
+      throw conflict(
+        'Trạng thái yêu cầu đổi thưởng đã thay đổi, vui lòng tải lại và thử lại.',
+        'REDEMPTION_STATE_CONFLICT',
+      );
     }
 
     if (nextStatus === 'REJECTED' || nextStatus === 'CANCELLED') {
@@ -409,16 +462,8 @@ export async function adminReviewRedemption(
       }
     }
 
-    const updatedRecord = await tx.rewardRedemption.update({
+    const updatedRecord = await tx.rewardRedemption.findUniqueOrThrow({
       where: { id: redemptionId },
-      data: {
-        status: nextStatus,
-        adminNote: input.adminNote || null,
-        fulfillmentInfo: input.fulfillmentInfo || null,
-        reviewerId: adminId,
-        reviewedAt: new Date(),
-        fulfilledAt: nextStatus === 'FULFILLED' ? new Date() : redemption.fulfilledAt,
-      },
       include: {
         reward: true,
         user: {

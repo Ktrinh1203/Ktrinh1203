@@ -143,9 +143,36 @@ export interface QeegModelMetadata {
   semanticGroupingNoteVi: string;
 }
 
+export const TS_ENGINE_SOURCE = 'ts_dsp_fallback' as const;
+export const TS_FEATURE_SCHEMA_VERSION = 'ts_v1_6ch11_glob14' as const;
+export const PY_FEATURE_SCHEMA_VERSION = 'py_v1_6ch10_asym6_wpli6_glob8' as const;
+
+export interface QeegDataIntegrity {
+  isTruncated: boolean;
+  originalRowCount: number;
+  analyzedRowCount: number;
+  limitType: 'NONE' | 'ROW_COUNT_LIMIT' | 'DURATION_LIMIT';
+  maxSupportedRows: number;
+  truncationReason: string | null;
+  missingValueCount: number;
+  invalidTimestampCount: number;
+}
+
+export interface QeegChannelMapping {
+  physicalChannels: string[];
+  processedChannels: string[];
+  droppedChannels: string[];
+  missingPrimaryChannels: string[];
+  physicalReference: null;
+  impedanceAvailable: false;
+}
+
 export interface QeegAnalysisResult {
   status: 'SUCCESS';
-  engineSource: 'python_qeeg_service' | 'ts_dsp_fallback';
+  engineSource?: 'python_qeeg_service' | 'ts_dsp_fallback';
+  featureSchemaVersion?: string;
+  dataIntegrity?: QeegDataIntegrity;
+  channelMapping?: QeegChannelMapping;
   caseId: string;
   caseName?: string;
   badge?: string;
@@ -1878,7 +1905,8 @@ function runPipelineOnChannels(params: {
 
   return {
     status: 'SUCCESS',
-    engineSource: 'ts_dsp_fallback',
+    engineSource: TS_ENGINE_SOURCE,
+    featureSchemaVersion: TS_FEATURE_SCHEMA_VERSION,
     caseId,
     caseName: explicitCase?.name ?? caseId,
     badge: explicitCase?.badge ?? tpaBadge,
@@ -1954,7 +1982,7 @@ export function analyzeCaseTs(params: {
   const sfreq = foundCase.samplingRateHz;
   const rawChannels = synthesizeCaseWaveforms(foundCase.id, durationSec, sfreq);
 
-  return runPipelineOnChannels({
+  const result = runPipelineOnChannels({
     rawChannels,
     recordedMask: [true, true, true, true, true, true],
     sfreq,
@@ -1968,6 +1996,20 @@ export function analyzeCaseTs(params: {
     detectedSamplingRateHz: sfreq,
     startPerfMs,
   });
+
+  return {
+    ...result,
+    engineSource: TS_ENGINE_SOURCE,
+    featureSchemaVersion: TS_FEATURE_SCHEMA_VERSION,
+    channelMapping: {
+      physicalChannels: [...ACTIVE_HARDWARE_CHANNELS],
+      processedChannels: [...ACTIVE_HARDWARE_CHANNELS],
+      droppedChannels: [],
+      missingPrimaryChannels: [],
+      physicalReference: null,
+      impedanceAvailable: false,
+    },
+  };
 }
 
 function normalizeChannelNameTs(raw: string): string {
@@ -2075,7 +2117,12 @@ export function analyzeCsvTs(params: {
     throw new Error('CSV_INSUFFICIENT_CHANNELS: Cần tối thiểu 2 kênh tín hiệu EEG hợp lệ.');
   }
 
-  const maxRows = Math.min(dataLines.length, 15000);
+  const originalRowCount = dataLines.length;
+  const maxSupportedRows = 15000;
+  const maxRows = Math.min(originalRowCount, maxSupportedRows);
+  const isTruncated = originalRowCount > maxSupportedRows;
+  let missingValueCount = 0;
+  let invalidTimestampCount = 0;
   const timeVals: number[] = [];
   const rawColVals: Array<Array<number | null>> = signalColIndices.map(() => []);
 
@@ -2083,16 +2130,27 @@ export function analyzeCsvTs(params: {
     const cells = dataLines[r]!.split(/[,;\t]/);
     if (cells.length < 2) continue;
     if (timeColIdx !== null) {
-      const tv = Number((cells[timeColIdx] ?? '').trim());
-      if (Number.isFinite(tv)) timeVals.push(tv);
+      const rawTime = (cells[timeColIdx] ?? '').trim();
+      const tv = Number(rawTime);
+      if (rawTime !== '' && Number.isFinite(tv)) {
+        timeVals.push(tv);
+      } else {
+        invalidTimestampCount += 1;
+      }
     }
     signalColIndices.forEach((colIdx, pos) => {
       const rawCell = (cells[colIdx] ?? '').trim();
       if (rawCell === '' || rawCell.toLowerCase() === 'nan' || rawCell.toLowerCase() === 'null') {
+        missingValueCount += 1;
         rawColVals[pos]!.push(null);
       } else {
         const num = Number(rawCell);
-        rawColVals[pos]!.push(Number.isFinite(num) ? num : null);
+        if (Number.isFinite(num)) {
+          rawColVals[pos]!.push(num);
+        } else {
+          missingValueCount += 1;
+          rawColVals[pos]!.push(null);
+        }
       }
     });
   }
@@ -2160,6 +2218,33 @@ export function analyzeCsvTs(params: {
     recordedMask[slot] = true;
   };
 
+  const NON_CANONICAL_10_20_CHANNELS = new Set([
+    'T3',
+    'T4',
+    'T5',
+    'T6',
+    'T7',
+    'T8',
+    'P3',
+    'P4',
+    'P7',
+    'P8',
+    'PZ',
+    'FP1',
+    'FP2',
+    'F7',
+    'F8',
+    'FZ',
+    'CZ',
+    'OZ',
+    'A1',
+    'A2',
+    'M1',
+    'M2',
+  ]);
+  const physicalChannels = signalColIndices.map((colIdx) => headerNames[colIdx] ?? '');
+  const droppedChannels: string[] = [];
+
   // 1. Named 10-20 channels first
   signalColIndices.forEach((colIdx, pos) => {
     const norm = normalizeChannelNameTs(headerNames[colIdx] ?? '');
@@ -2170,18 +2255,32 @@ export function analyzeCsvTs(params: {
     }
   });
 
-  // 2. Remaining columns into open slots sequentially (NO modulo duplication!)
+  // 2. Remaining columns into open slots sequentially ONLY for generic/unlabeled headers (NO modulo duplication!)
   let nextSlot = 0;
-  signalColIndices.forEach((_, pos) => {
+  signalColIndices.forEach((colIdx, pos) => {
     if (assignedPos.has(pos)) return;
+    const rawHeader = headerNames[colIdx] ?? `CH${pos + 1}`;
+    const norm = normalizeChannelNameTs(rawHeader);
+    const isCanonicalDuplicate = ACTIVE_HARDWARE_CHANNELS.includes(
+      norm as (typeof ACTIVE_HARDWARE_CHANNELS)[number],
+    );
+    if (NON_CANONICAL_10_20_CHANNELS.has(norm) || isCanonicalDuplicate) {
+      droppedChannels.push(rawHeader);
+      return;
+    }
     while (nextSlot < 6 && recordedMask[nextSlot]) nextSlot += 1;
     if (nextSlot < 6) {
       fillSlot(nextSlot, rawColVals[pos]!);
       assignedPos.add(pos);
+    } else {
+      droppedChannels.push(rawHeader);
     }
   });
 
-  return runPipelineOnChannels({
+  const processedChannels = ACTIVE_HARDWARE_CHANNELS.filter((_, idx) => Boolean(recordedMask[idx]));
+  const missingPrimaryChannels = ACTIVE_HARDWARE_CHANNELS.filter((_, idx) => !recordedMask[idx]);
+
+  const result = runPipelineOnChannels({
     rawChannels,
     recordedMask,
     nanMasks,
@@ -2195,6 +2294,32 @@ export function analyzeCsvTs(params: {
     detectedSamplingRateHz,
     startPerfMs,
   });
+
+  return {
+    ...result,
+    engineSource: TS_ENGINE_SOURCE,
+    featureSchemaVersion: TS_FEATURE_SCHEMA_VERSION,
+    dataIntegrity: {
+      isTruncated,
+      originalRowCount,
+      analyzedRowCount: nRows,
+      limitType: isTruncated ? 'ROW_COUNT_LIMIT' : 'NONE',
+      maxSupportedRows,
+      truncationReason: isTruncated
+        ? `Dữ liệu CSV có ${originalRowCount} dòng, vượt giới hạn ${maxSupportedRows} dòng của bộ phân tích TS fallback (chỉ phân tích ${maxSupportedRows} dòng đầu).`
+        : null,
+      missingValueCount,
+      invalidTimestampCount,
+    },
+    channelMapping: {
+      physicalChannels,
+      processedChannels,
+      droppedChannels,
+      missingPrimaryChannels,
+      physicalReference: null,
+      impedanceAvailable: false,
+    },
+  };
 }
 
 function toAsciiPdfSafe(text: string): string {

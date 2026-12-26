@@ -56,11 +56,14 @@ export function getOrderTtlSeconds(): number {
 
 export const ORDER_TTL_MS = getOrderTtlSeconds() * 1000;
 
-export function isSandboxTopupEnabled(_userRole?: string): boolean {
+export function isSandboxTopupEnabled(userRole?: string): boolean {
   if (env.NODE_ENV !== 'production') {
     return true;
   }
-  return env.ENABLE_SANDBOX_PAYMENTS === true || process.env.ENABLE_SANDBOX_PAYMENTS === 'true';
+  return (
+    (env.ENABLE_SANDBOX_PAYMENTS === true || process.env.ENABLE_SANDBOX_PAYMENTS === 'true') &&
+    userRole === 'ADMIN'
+  );
 }
 
 function generateOrderCode(): string {

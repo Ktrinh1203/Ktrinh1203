@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import { z } from 'zod';
+import { env } from '../../config/env.js';
 import { getAuth, requireAdmin, requireAuth } from '../../middleware/auth.js';
 import { uploadVerificationDocs } from '../../middleware/uploadVerification.js';
 import { reviewDecisionSchema, submitVerificationSchema } from './verification.schemas.js';
@@ -34,7 +35,8 @@ verificationRouter.post(
     const auth = getAuth(req);
     const input = submitVerificationSchema.parse(req.body);
     const files = (req.files as Express.Multer.File[]) || [];
-    const simulateOcrFailure = req.headers['x-simulate-ocr-failure'] === 'true';
+    const simulateOcrFailure =
+      env.NODE_ENV !== 'production' && req.headers['x-simulate-ocr-failure'] === 'true';
 
     const request = await verificationService.submitVerificationRequest(
       auth.userId,

@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { getAuth, requireAuth } from '../../middleware/auth.js';
+import { getAuth, requireAdmin, requireAuth } from '../../middleware/auth.js';
 import { realtimeBus } from './realtime.bus.js';
 
 export const realtimeRouter = Router();
@@ -29,7 +29,7 @@ realtimeRouter.get('/stream', requireAuth, (req, res) => {
   });
 });
 
-realtimeRouter.get('/security-status', requireAuth, (_req, res) => {
+realtimeRouter.get('/security-status', requireAdmin, (_req, res) => {
   res.json({
     status: 'hardened',
     protections: {

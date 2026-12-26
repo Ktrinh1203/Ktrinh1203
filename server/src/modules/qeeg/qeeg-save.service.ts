@@ -1,0 +1,246 @@
+import type { Prisma, PrismaClient } from '@prisma/client';
+import { z } from 'zod';
+import { prisma } from '../../lib/prisma.js';
+import {
+  compensateCreatedPersonalDataset,
+  createPersonalDataset,
+  isDataOwner,
+  preparePersonalDatasetCreateInput,
+  type EegDatasetRecord,
+} from '../eeg/eeg-access.service.js';
+import {
+  clinicalCategories,
+  datasetSplits,
+  neuralLabels,
+} from '../neural-db/neural-db.schemas.js';
+import {
+  createNeuralSample,
+  findRecentDuplicateNeuralSample,
+  formatNeuralSample,
+} from '../neural-db/neural-db.service.js';
+import type { CreateEegDatasetRepoInput } from '../state-store/eeg-dataset.repository.js';
+import { PrismaEegDatasetRepository } from '../state-store/prisma-eeg-dataset.repository.js';
+import { getCorrelationId } from '../state-store/shadow-verifier.js';
+import type { StateStoreBackend } from '../state-store/state-store.config.js';
+import {
+  getEegDatasetRepository,
+  getStateStoreBundle,
+} from '../state-store/state-store.registry.js';
+
+export const saveToPlatformSchema = z.object({
+  title: z.string().trim().min(3, 'Tiêu đề bản ghi tối thiểu 3 ký tự').max(200),
+  clinicalCategory: z.enum(clinicalCategories),
+  groundTruthLabel: z.enum(neuralLabels),
+  split: z.enum(datasetSplits).optional().default('TRAIN'),
+  subjectCode: z.string().trim().min(2).max(60).optional(),
+  clinicalNote: z.string().trim().max(1000).optional(),
+  deidentifiedConfirmed: z.boolean().refine((v) => v === true, {
+    message: 'Bắt buộc xác nhận đã khử danh tính bệnh nhân trước khi lưu lên nền tảng.',
+  }),
+  analysis: z.object({
+    samplingRateHz: z.number().int().min(50).max(4000),
+    channelsCount: z.number().int().min(1).max(256),
+    montage: z.string().trim().min(2).max(200),
+    biomarkers: z.object({
+      meanDar: z.number().finite(),
+      meanTar: z.number().finite(),
+      meanBsi: z.number().finite(),
+      pri: z.number().finite(),
+      wpli: z.number().finite(),
+      signalQualityScore: z.number().finite(),
+      tpaLockoutTriggered: z.boolean(),
+    }),
+    bandPowers: z.object({
+      delta: z.number().finite(),
+      theta: z.number().finite(),
+      alpha: z.number().finite(),
+      beta: z.number().finite(),
+    }),
+    featureVector80: z.array(z.number().finite()).min(1).max(256),
+    waveforms: z.object({
+      time: z.array(z.number().finite()).max(2000),
+      channels: z.array(z.string().trim().min(1)).max(32),
+      filtered: z.record(z.string(), z.array(z.number().finite()).max(2000)),
+    }),
+    engineSource: z.enum(['python_qeeg_service', 'ts_dsp_fallback']).optional(),
+    featureSchemaVersion: z.string().max(80).optional(),
+  }),
+});
+
+export type SaveToPlatformInput = z.infer<typeof saveToPlatformSchema>;
+
+export interface CompensationErrorLogEntry {
+  event: 'save_to_platform_compensation_failed';
+  datasetId: string;
+  correlationId: string | null;
+  errorName: string;
+}
+
+export interface SaveQeegToPlatformDeps {
+  db?: PrismaClient;
+  getBackendMode?: () => StateStoreBackend;
+  findRecentDuplicate?: typeof findRecentDuplicateNeuralSample;
+  findDatasetById?: (datasetId: string) => Promise<EegDatasetRecord | null>;
+  prepareDatasetInput?: typeof preparePersonalDatasetCreateInput;
+  createDataset?: typeof createPersonalDataset;
+  createDatasetInTx?: (
+    tx: Prisma.TransactionClient,
+    input: CreateEegDatasetRepoInput,
+  ) => Promise<EegDatasetRecord>;
+  createSample?: typeof createNeuralSample;
+  compensateDataset?: typeof compensateCreatedPersonalDataset;
+  logCompensationError?: (entry: CompensationErrorLogEntry) => void;
+}
+
+export interface SaveQeegToPlatformResult {
+  dataset: EegDatasetRecord;
+  sample: ReturnType<typeof formatNeuralSample>;
+  deduplicated: boolean;
+}
+
+export async function saveQeegAnalysisToPlatform(
+  userId: string,
+  input: SaveToPlatformInput,
+  deps?: SaveQeegToPlatformDeps,
+): Promise<SaveQeegToPlatformResult> {
+  const db = deps?.db ?? prisma;
+  const backendMode = deps?.getBackendMode
+    ? deps.getBackendMode()
+    : getStateStoreBundle().mode;
+  const findDuplicate = deps?.findRecentDuplicate ?? findRecentDuplicateNeuralSample;
+  const findDatasetById =
+    deps?.findDatasetById ?? ((id: string) => getEegDatasetRepository().findById(id));
+  const prepareDatasetInput = deps?.prepareDatasetInput ?? preparePersonalDatasetCreateInput;
+  const createDataset = deps?.createDataset ?? createPersonalDataset;
+  const createDatasetInTx =
+    deps?.createDatasetInTx ??
+    ((tx: Prisma.TransactionClient, repoInput: CreateEegDatasetRepoInput) => {
+      const repo = getEegDatasetRepository();
+      if (repo instanceof PrismaEegDatasetRepository) {
+        return repo.createWithTransaction(tx, repoInput);
+      }
+      return new PrismaEegDatasetRepository(db).createWithTransaction(tx, repoInput);
+    });
+  const createSample = deps?.createSample ?? createNeuralSample;
+  const compensateDataset = deps?.compensateDataset ?? compensateCreatedPersonalDataset;
+
+  const datasetCreateArg = {
+    title: input.title,
+    duration: '10 giây (qEEG Epoch)',
+    samplingRate: `${input.analysis.samplingRateHz} Hz`,
+    channelsCount: input.analysis.channelsCount,
+    montage: input.analysis.montage,
+    filter: '0.5 - 45 Hz · Notch 50 Hz · CAR',
+    clinicalNote:
+      input.clinicalNote ||
+      `Phân tích qEEG (${input.clinicalCategory}): DAR=${input.analysis.biomarkers.meanDar.toFixed(2)}, BSI=${input.analysis.biomarkers.meanBsi.toFixed(3)}, TAR=${input.analysis.biomarkers.meanTar.toFixed(2)}.`,
+  };
+
+  const buildSampleInput = (fallbackSubjectCode: string) => ({
+    subjectCode: input.subjectCode || fallbackSubjectCode,
+    clinicalCategory: input.clinicalCategory,
+    groundTruthLabel: input.groundTruthLabel,
+    split: input.split,
+    samplingRateHz: input.analysis.samplingRateHz,
+    channelsCount: input.analysis.channelsCount,
+    montage: input.analysis.montage,
+    signalQualityScore: input.analysis.biomarkers.signalQualityScore,
+    dar: input.analysis.biomarkers.meanDar,
+    bsi: input.analysis.biomarkers.meanBsi,
+    tar: input.analysis.biomarkers.meanTar,
+    pri: input.analysis.biomarkers.pri,
+    wpli: input.analysis.biomarkers.wpli,
+    tpaLockoutTriggered: input.analysis.biomarkers.tpaLockoutTriggered,
+    spectralBands: input.analysis.bandPowers,
+    featureVector: input.analysis.featureVector80,
+    waveformPreview: input.analysis.waveforms,
+    engineSource: input.analysis.engineSource,
+    featureSchemaVersion: input.analysis.featureSchemaVersion,
+    deidentifiedConfirmed: input.deidentifiedConfirmed,
+  });
+
+  // Step 1: Check 24h duplicate sample BEFORE creating any dataset (prevents orphan datasets on retry)
+  const existingSample = await findDuplicate(db, userId, {
+    subjectCode: input.subjectCode ?? '',
+    clinicalCategory: input.clinicalCategory,
+    groundTruthLabel: input.groundTruthLabel,
+    dar: input.analysis.biomarkers.meanDar,
+    bsi: input.analysis.biomarkers.meanBsi,
+    tar: input.analysis.biomarkers.meanTar,
+  });
+
+  let skipDedup = false;
+  if (existingSample) {
+    if (existingSample.datasetId) {
+      const existingDataset = await findDatasetById(existingSample.datasetId);
+      if (existingDataset) {
+        let isOwned = existingDataset.ownerId === userId;
+        if (!isOwned) {
+          const actor = await db.user.findUnique({
+            where: { id: userId },
+            select: { id: true, username: true },
+          });
+          isOwned = Boolean(actor && isDataOwner(existingDataset, actor));
+        }
+        if (isOwned) {
+          return {
+            dataset: existingDataset,
+            sample: formatNeuralSample(existingSample),
+            deduplicated: true,
+          };
+        }
+      }
+    }
+    // Existing duplicate has no live owned dataset (e.g. historical orphan): bypass dedup
+    // so we do not mutate historical rows while still upholding sample.datasetId === dataset.id.
+    skipDedup = true;
+  }
+
+  // Step 2A: PostgreSQL mode — single atomic $transaction for dataset + audit + sample
+  if (backendMode === 'postgres') {
+    return db.$transaction(async (tx) => {
+      const repoInput = await prepareDatasetInput(userId, datasetCreateArg, { tx });
+      const dataset = await createDatasetInTx(tx, repoInput);
+      const sample = await createSample(
+        userId,
+        {
+          ...buildSampleInput(dataset.patientCode),
+          datasetId: dataset.id,
+        },
+        { tx, validatedDataset: dataset, skipDedup },
+      );
+      return { dataset, sample, deduplicated: false };
+    });
+  }
+
+  // Step 2B: JSON / shadow_verify mode — strictPersist + idempotent compensation
+  const dataset = await createDataset(userId, datasetCreateArg, { strictPersist: true });
+  try {
+    const sample = await createSample(
+      userId,
+      {
+        ...buildSampleInput(dataset.patientCode),
+        datasetId: dataset.id,
+      },
+      { validatedDataset: dataset, skipDedup },
+    );
+    return { dataset, sample, deduplicated: false };
+  } catch (sampleErr) {
+    try {
+      await compensateDataset(dataset.id, userId);
+    } catch (compErr) {
+      const entry: CompensationErrorLogEntry = {
+        event: 'save_to_platform_compensation_failed',
+        datasetId: dataset.id,
+        correlationId: getCorrelationId() ?? null,
+        errorName: compErr instanceof Error ? compErr.name : 'UnknownError',
+      };
+      if (deps?.logCompensationError) {
+        deps.logCompensationError(entry);
+      } else {
+        console.error(JSON.stringify(entry));
+      }
+    }
+    throw sampleErr;
+  }
+}

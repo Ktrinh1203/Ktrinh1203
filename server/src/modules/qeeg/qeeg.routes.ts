@@ -1,21 +1,22 @@
-import { Router } from 'express';
+import { Router, type NextFunction, type Request, type Response } from 'express';
 import { z } from 'zod';
 import { env } from '../../config/env.js';
 import { AppError, badRequest } from '../../lib/errors.js';
 import { getAuth, requireAuth } from '../../middleware/auth.js';
-import { createPersonalDataset } from '../eeg/eeg-access.service.js';
+import { qeegComputeLimiter } from '../../middleware/rateLimit.js';
+import { authenticateIngestRequest } from '../devices/devices.service.js';
+import { clinicalCategories } from '../neural-db/neural-db.schemas.js';
 import {
-  clinicalCategories,
-  datasetSplits,
-  neuralLabels,
-} from '../neural-db/neural-db.schemas.js';
-import { createNeuralSample } from '../neural-db/neural-db.service.js';
+  saveQeegAnalysisToPlatform,
+  saveToPlatformSchema,
+} from './qeeg-save.service.js';
 import {
   analyzeCaseTs,
   analyzeCsvTs,
   CLINICAL_CATEGORIES,
   generateClinicalPdfFallback,
   getBuiltInCases,
+  PY_FEATURE_SCHEMA_VERSION,
   resolveCaseId,
   type QeegAnalysisResult,
 } from './qeeg-dsp.engine.js';
@@ -207,69 +208,60 @@ const analyzeCsvSchema = z.object({
   clinicalCategory: z.enum(clinicalCategories).optional().default('HARDWARE_BCI'),
 });
 
-const saveToPlatformSchema = z.object({
-  title: z.string().trim().min(3, 'Tiêu đề bản ghi tối thiểu 3 ký tự').max(200),
-  clinicalCategory: z.enum(clinicalCategories),
-  groundTruthLabel: z.enum(neuralLabels),
-  split: z.enum(datasetSplits).optional().default('TRAIN'),
-  subjectCode: z.string().trim().min(2).max(60).optional(),
-  clinicalNote: z.string().trim().max(1000).optional(),
-  deidentifiedConfirmed: z.boolean().refine((v) => v === true, {
-    message: 'Bắt buộc xác nhận đã khử danh tính bệnh nhân trước khi lưu lên nền tảng.',
-  }),
-  analysis: z.object({
-    samplingRateHz: z.number().int().min(50).max(4000),
-    channelsCount: z.number().int().min(1).max(256),
-    montage: z.string().trim().min(2).max(200),
-    biomarkers: z.object({
-      meanDar: z.number().finite(),
-      meanTar: z.number().finite(),
-      meanBsi: z.number().finite(),
-      pri: z.number().finite(),
-      wpli: z.number().finite(),
-      signalQualityScore: z.number().finite(),
-      tpaLockoutTriggered: z.boolean(),
-    }),
-    bandPowers: z.object({
-      delta: z.number().finite(),
-      theta: z.number().finite(),
-      alpha: z.number().finite(),
-      beta: z.number().finite(),
-    }),
-    featureVector80: z.array(z.number().finite()).min(1).max(256),
-    waveforms: z.object({
-      time: z.array(z.number().finite()).max(2000),
-      channels: z.array(z.string().trim().min(1)).max(32),
-      filtered: z.record(z.string(), z.array(z.number().finite()).max(2000)),
-    }),
-  }),
-});
+async function requireQeegAuthOrIngest(req: Request, res: Response, next: NextFunction) {
+  if (req.auth) {
+    return next();
+  }
 
-qeegRouter.get('/health', async (_req, res) => {
+  const nodeRedSecret = req.header('x-nodered-secret') ?? undefined;
+  const deviceKey = req.header('x-device-key') ?? undefined;
+  if (nodeRedSecret !== undefined || deviceKey !== undefined) {
+    try {
+      await authenticateIngestRequest({ nodeRedSecret, deviceKey });
+      return next();
+    } catch {
+      res.status(401).json({
+        error: { code: 'UNAUTHORIZED', message: 'Authentication required' },
+      });
+      return;
+    }
+  }
+
+  res.status(401).json({
+    error: { code: 'UNAUTHORIZED', message: 'Authentication required' },
+  });
+}
+
+qeegRouter.get('/health', async (req, res) => {
   const py = await proxyJson<{ status: string; engineSource?: string; categories?: string[] }>(
     '/api/qeeg/health',
     undefined,
     PYTHON_PROBE_TIMEOUT_MS,
   );
-  if (py && py.status === 'ok') {
+  const pythonServiceAvailable = Boolean(py && py.status === 'ok');
+  const isAdmin = req.auth?.role === 'ADMIN';
+
+  if (pythonServiceAvailable && py) {
     res.json({
       status: 'ok',
+      pythonServiceAvailable: true,
       engineSource: 'python_qeeg_service',
       categories: Array.isArray(py.categories) ? py.categories : CLINICAL_CATEGORIES,
-      concurrency: getQeegConcurrencyStats(),
+      ...(isAdmin ? { concurrency: getQeegConcurrencyStats() } : {}),
     });
     return;
   }
 
   res.json({
     status: 'ok',
+    pythonServiceAvailable: false,
     engineSource: 'ts_dsp_fallback',
     categories: CLINICAL_CATEGORIES,
-    concurrency: getQeegConcurrencyStats(),
+    ...(isAdmin ? { concurrency: getQeegConcurrencyStats() } : {}),
   });
 });
 
-qeegRouter.get('/cases', async (_req, res) => {
+qeegRouter.get('/cases', requireQeegAuthOrIngest, async (_req, res) => {
   const py = await proxyJson<{ cases?: unknown[] }>(
     '/api/qeeg/cases',
     undefined,
@@ -282,7 +274,7 @@ qeegRouter.get('/cases', async (_req, res) => {
   res.json({ cases: getBuiltInCases() });
 });
 
-qeegRouter.post('/analyze-case', async (req, res) => {
+qeegRouter.post('/analyze-case', requireQeegAuthOrIngest, qeegComputeLimiter, async (req, res) => {
   const input = analyzeCaseSchema.parse(req.body);
   const result = await runWithQeegSemaphore(async () => {
     const py = await proxyJson<QeegAnalysisResult>('/api/qeeg/analyze-case', {
@@ -291,7 +283,11 @@ qeegRouter.post('/analyze-case', async (req, res) => {
       body: JSON.stringify(input),
     });
     if (py && py.status === 'SUCCESS' && Array.isArray(py.featureVector80)) {
-      return { ...py, engineSource: 'python_qeeg_service' as const };
+      return {
+        ...py,
+        engineSource: 'python_qeeg_service' as const,
+        featureSchemaVersion: py.featureSchemaVersion ?? PY_FEATURE_SCHEMA_VERSION,
+      };
     }
 
     const tsResult = analyzeCaseTsCached(input);
@@ -304,7 +300,7 @@ qeegRouter.post('/analyze-case', async (req, res) => {
   res.json(result);
 });
 
-qeegRouter.post('/analyze-csv', async (req, res) => {
+qeegRouter.post('/analyze-csv', requireQeegAuthOrIngest, qeegComputeLimiter, async (req, res) => {
   const input = analyzeCsvSchema.parse(req.body);
   const result = await runWithQeegSemaphore(async () => {
     const py = await proxyJson<QeegAnalysisResult>('/api/qeeg/analyze-csv', {
@@ -313,7 +309,11 @@ qeegRouter.post('/analyze-csv', async (req, res) => {
       body: JSON.stringify(input),
     });
     if (py && py.status === 'SUCCESS' && Array.isArray(py.featureVector80)) {
-      return { ...py, engineSource: 'python_qeeg_service' as const };
+      return {
+        ...py,
+        engineSource: 'python_qeeg_service' as const,
+        featureSchemaVersion: py.featureSchemaVersion ?? PY_FEATURE_SCHEMA_VERSION,
+      };
     }
 
     try {
@@ -327,7 +327,7 @@ qeegRouter.post('/analyze-csv', async (req, res) => {
   res.json(result);
 });
 
-qeegRouter.get('/export-pdf-summary', async (req, res) => {
+qeegRouter.get('/export-pdf-summary', requireQeegAuthOrIngest, qeegComputeLimiter, async (req, res) => {
   const rawCaseId = typeof req.query.caseId === 'string' ? req.query.caseId.trim() : '';
   if (!rawCaseId) {
     throw badRequest('Thiếu tham số caseId để xuất báo cáo PDF.');
@@ -381,40 +381,6 @@ qeegRouter.get('/export-pdf-summary', async (req, res) => {
 qeegRouter.post('/save-to-platform', requireAuth, async (req, res) => {
   const auth = getAuth(req);
   const input = saveToPlatformSchema.parse(req.body);
-
-  const dataset = await createPersonalDataset(auth.userId, {
-    title: input.title,
-    duration: '10 giây (qEEG Epoch)',
-    samplingRate: `${input.analysis.samplingRateHz} Hz`,
-    channelsCount: input.analysis.channelsCount,
-    montage: input.analysis.montage,
-    filter: '0.5 - 45 Hz · Notch 50 Hz · CAR',
-    clinicalNote:
-      input.clinicalNote ||
-      `Phân tích qEEG (${input.clinicalCategory}): DAR=${input.analysis.biomarkers.meanDar.toFixed(2)}, BSI=${input.analysis.biomarkers.meanBsi.toFixed(3)}, TAR=${input.analysis.biomarkers.meanTar.toFixed(2)}.`,
-  });
-
-  const sample = await createNeuralSample(auth.userId, {
-    datasetId: dataset.id,
-    subjectCode: input.subjectCode || dataset.patientCode,
-    clinicalCategory: input.clinicalCategory,
-    groundTruthLabel: input.groundTruthLabel,
-    split: input.split,
-    samplingRateHz: input.analysis.samplingRateHz,
-    channelsCount: input.analysis.channelsCount,
-    montage: input.analysis.montage,
-    signalQualityScore: input.analysis.biomarkers.signalQualityScore,
-    dar: input.analysis.biomarkers.meanDar,
-    bsi: input.analysis.biomarkers.meanBsi,
-    tar: input.analysis.biomarkers.meanTar,
-    pri: input.analysis.biomarkers.pri,
-    wpli: input.analysis.biomarkers.wpli,
-    tpaLockoutTriggered: input.analysis.biomarkers.tpaLockoutTriggered,
-    spectralBands: input.analysis.bandPowers,
-    featureVector: input.analysis.featureVector80,
-    waveformPreview: input.analysis.waveforms,
-    deidentifiedConfirmed: input.deidentifiedConfirmed,
-  });
-
+  const { dataset, sample } = await saveQeegAnalysisToPlatform(auth.userId, input);
   res.status(201).json({ dataset, sample });
 });

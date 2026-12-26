@@ -86,6 +86,14 @@ ADS1299_SAMPLE_PATH = os.path.join(QEEG_DIR, "sample_data", "ads1299_500hz_sampl
 STATIC_DIR = os.path.join(QEEG_DIR, "static")
 
 ACTIVE_HARDWARE_CHANNELS: List[str] = ["F3", "F4", "C3", "C4", "O1", "O2"]
+PY_ENGINE_SOURCE = "python_qeeg_service"
+PY_FEATURE_SCHEMA_VERSION = "py_v1_6ch10_asym6_wpli6_glob8"
+KNOWN_NON_CANONICAL_10_20 = {
+    "T3", "T4", "T5", "T6", "T7", "T8",
+    "P3", "P4", "P7", "P8", "PZ",
+    "FP1", "FP2", "F7", "F8", "FZ", "CZ", "OZ",
+    "A1", "A2", "M1", "M2",
+}
 CLINICAL_CATEGORIES: List[str] = [
     "VASCULAR_STROKE",
     "EPILEPSY_ICU",
@@ -642,12 +650,21 @@ def _parse_csv_eeg_detailed(csv_text: str) -> Dict[str, Any]:
     detected_sfreq: Optional[float] = None
     numeric_cols: List[Any] = []
     col_nan_masks: Dict[Any, np.ndarray] = {}
+    time_col_checked = False
+    invalid_timestamp_count = 0
 
     for col in df.columns:
         col_norm = str(col).strip().lower()
         if has_header and col_norm in ignore_names:
-            if col_norm in time_col_names and detected_sfreq is None:
-                detected_sfreq = _detect_sfreq_from_time_series(df[col], col_norm)
+            if col_norm in time_col_names:
+                if not time_col_checked:
+                    time_col_checked = True
+                    t_vals = pd.to_numeric(df[col], errors="coerce").values.astype(np.float64)
+                    if len(t_vals) >= 2:
+                        t_diffs = np.diff(t_vals)
+                        invalid_timestamp_count = int(np.sum((~np.isfinite(t_diffs)) | (t_diffs <= 0)))
+                if detected_sfreq is None:
+                    detected_sfreq = _detect_sfreq_from_time_series(df[col], col_norm)
             continue
 
         series = pd.to_numeric(df[col], errors="coerce")
@@ -669,6 +686,14 @@ def _parse_csv_eeg_detailed(csv_text: str) -> Dict[str, Any]:
             detail=f"CSV cần tối thiểu 2 cột tín hiệu số EEG hợp lệ (tìm thấy {len(numeric_cols)}).",
         )
 
+    physical_channels = [str(c) for c in numeric_cols]
+    missing_value_count = int(sum(int(np.sum(col_nan_masks[c])) for c in numeric_cols))
+
+    def _norm_col_name(col_key: Any) -> str:
+        if state.montage is not None:
+            return state.montage.normalize_channel_names([str(col_key)])[0]
+        return str(col_key).strip().upper()
+
     n_rows = len(df)
     mat = np.zeros((n_rows, 6), dtype=np.float64)
     nan_mat = np.zeros((n_rows, 6), dtype=bool)
@@ -677,10 +702,7 @@ def _parse_csv_eeg_detailed(csv_text: str) -> Dict[str, Any]:
 
     # 1. Map explicitly named 10-20 channels first (e.g. F3, F4, C3, C4, O1, O2)
     for col in numeric_cols:
-        if state.montage is not None:
-            norm_name = state.montage.normalize_channel_names([str(col)])[0]
-        else:
-            norm_name = str(col).strip().upper()
+        norm_name = _norm_col_name(col)
         if norm_name in ACTIVE_HARDWARE_CHANNELS:
             slot = ACTIVE_HARDWARE_CHANNELS.index(norm_name)
             if not recorded_mask[slot]:
@@ -689,14 +711,31 @@ def _parse_csv_eeg_detailed(csv_text: str) -> Dict[str, Any]:
                 recorded_mask[slot] = True
                 assigned_cols.add(col)
 
-    # 2. Assign remaining unlabeled/generic columns (e.g. CH1..CH6) sequentially to open slots ONLY (NO modulo duplication!)
+    # 2. Assign remaining unlabeled/generic columns (e.g. CH1..CH6) sequentially to open slots ONLY
+    #    Skip known non-canonical 10-20 electrodes (e.g. T3/T4) and duplicate canonical names instead of stuffing them into F3..O2.
     remaining_cols = [c for c in numeric_cols if c not in assigned_cols]
     open_slots = [idx for idx, flag in enumerate(recorded_mask) if not flag]
-    for col, slot in zip(remaining_cols, open_slots):
-        mat[:, slot] = df[col].values.astype(np.float64)
-        nan_mat[:, slot] = col_nan_masks[col]
-        recorded_mask[slot] = True
-        assigned_cols.add(col)
+    dropped_channels: List[str] = []
+    slot_cursor = 0
+    for col in remaining_cols:
+        norm_name = _norm_col_name(col)
+        raw_upper = str(col).strip().upper()
+        if (
+            norm_name in KNOWN_NON_CANONICAL_10_20
+            or raw_upper in KNOWN_NON_CANONICAL_10_20
+            or norm_name in ACTIVE_HARDWARE_CHANNELS
+        ):
+            dropped_channels.append(str(col))
+            continue
+        if slot_cursor < len(open_slots):
+            slot = open_slots[slot_cursor]
+            slot_cursor += 1
+            mat[:, slot] = df[col].values.astype(np.float64)
+            nan_mat[:, slot] = col_nan_masks[col]
+            recorded_mask[slot] = True
+            assigned_cols.add(col)
+        else:
+            dropped_channels.append(str(col))
 
     mat = np.nan_to_num(mat, nan=0.0, posinf=0.0, neginf=0.0)
     # Remove extreme raw ADC offset ONLY on recorded channels if values exceed microvolt range
@@ -712,6 +751,16 @@ def _parse_csv_eeg_detailed(csv_text: str) -> Dict[str, Any]:
 
     recorded_channels = [ch for ch, rec in zip(ACTIVE_HARDWARE_CHANNELS, recorded_mask) if rec]
     unavailable_channels = [ch for ch, rec in zip(ACTIVE_HARDWARE_CHANNELS, recorded_mask) if not rec]
+    missing_primary_channels = [ch for ch, flag in zip(ACTIVE_HARDWARE_CHANNELS, recorded_mask) if not flag]
+
+    channel_mapping = {
+        "physicalChannels": physical_channels,
+        "processedChannels": recorded_channels,
+        "droppedChannels": dropped_channels,
+        "missingPrimaryChannels": missing_primary_channels,
+        "physicalReference": None,
+        "impedanceAvailable": False,
+    }
 
     return {
         "matrix": mat,
@@ -719,8 +768,14 @@ def _parse_csv_eeg_detailed(csv_text: str) -> Dict[str, Any]:
         "recorded_mask": recorded_mask,
         "recorded_channels": recorded_channels,
         "unavailable_channels": unavailable_channels,
+        "missing_primary_channels": missing_primary_channels,
         "recorded_channel_count": len(recorded_channels),
         "detected_sfreq": detected_sfreq,
+        "physical_channels": physical_channels,
+        "dropped_channels": dropped_channels,
+        "missingValueCount": missing_value_count,
+        "invalidTimestampCount": invalid_timestamp_count,
+        "channelMapping": channel_mapping,
     }
 
 
@@ -2398,7 +2453,7 @@ def post_analyze_case(req: AnalyzeCaseRequest) -> Dict[str, Any]:
     duration_s = min(max(float(req.timeWindowSec), 1.0), 30.0)
     raw_6ch = _acquire_case_signal(resolved_id, duration_s=duration_s, sfreq=sfreq)
 
-    return _run_analysis_pipeline(
+    result = _run_analysis_pipeline(
         raw_6ch=raw_6ch,
         case_id=resolved_id,
         clinical_category=case_meta["clinicalCategory"],
@@ -2412,6 +2467,17 @@ def post_analyze_case(req: AnalyzeCaseRequest) -> Dict[str, Any]:
         detected_sfreq=sfreq,
         case_meta=case_meta,
     )
+    result["engineSource"] = PY_ENGINE_SOURCE
+    result["featureSchemaVersion"] = PY_FEATURE_SCHEMA_VERSION
+    result["channelMapping"] = {
+        "physicalChannels": list(ACTIVE_HARDWARE_CHANNELS),
+        "processedChannels": list(ACTIVE_HARDWARE_CHANNELS),
+        "droppedChannels": [],
+        "missingPrimaryChannels": [],
+        "physicalReference": None,
+        "impedanceAvailable": False,
+    }
+    return result
 
 
 @app.post("/api/qeeg/analyze-csv")
@@ -2436,12 +2502,21 @@ def post_analyze_csv(req: AnalyzeCsvRequest) -> Dict[str, Any]:
 
     raw_6ch = parsed["matrix"]
     nan_mask = parsed["nan_mask"]
-    max_rows = min(len(raw_6ch), int(sfreq * 30.0))
+    original_row_count = int(len(raw_6ch))
+    max_supported_rows = int(sfreq * 30.0)
+    max_rows = min(original_row_count, max_supported_rows)
     raw_6ch = raw_6ch[:max_rows, :]
     nan_mask = nan_mask[:max_rows, :]
 
+    is_truncated = original_row_count > max_rows
+    truncation_reason = (
+        f"Dữ liệu đầu vào có {original_row_count} mẫu, vượt giới hạn 30 giây ({max_supported_rows} mẫu ở {sfreq:g} Hz); chỉ phân tích {max_rows} mẫu đầu."
+        if is_truncated
+        else None
+    )
+
     safe_name = os.path.basename(req.filename or "recording.csv")
-    return _run_analysis_pipeline(
+    result = _run_analysis_pipeline(
         raw_6ch=raw_6ch,
         case_id=f"csv:{safe_name}",
         clinical_category=category,
@@ -2456,6 +2531,20 @@ def post_analyze_csv(req: AnalyzeCsvRequest) -> Dict[str, Any]:
         detected_sfreq=detected_sfreq,
         case_meta=None,
     )
+    result["engineSource"] = PY_ENGINE_SOURCE
+    result["featureSchemaVersion"] = PY_FEATURE_SCHEMA_VERSION
+    result["dataIntegrity"] = {
+        "isTruncated": is_truncated,
+        "originalRowCount": original_row_count,
+        "analyzedRowCount": max_rows,
+        "limitType": "DURATION_LIMIT" if is_truncated else "NONE",
+        "maxSupportedRows": max_supported_rows,
+        "truncationReason": truncation_reason,
+        "missingValueCount": int(parsed.get("missingValueCount", 0)),
+        "invalidTimestampCount": int(parsed.get("invalidTimestampCount", 0)),
+    }
+    result["channelMapping"] = parsed["channelMapping"]
+    return result
 
 
 @app.get("/api/qeeg/export-pdf-summary")

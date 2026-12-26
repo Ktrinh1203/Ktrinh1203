@@ -2,6 +2,11 @@ import type { ClinicalCategory, Prisma } from '@prisma/client';
 import { prisma } from '../../lib/prisma.js';
 import { badRequest, conflict, notFound } from '../../lib/errors.js';
 import { assertVerifiedProfessional } from '../contributions/contributions.service.js';
+import { assertDatasetOwnershipForListing } from '../eeg/eeg-access.service.js';
+import {
+  getStateStoreBundle,
+  getStateStoreConfig,
+} from '../state-store/state-store.registry.js';
 import {
   appendChainedLedgerEntry,
   computeInternalSpendDeduction,
@@ -115,22 +120,44 @@ export async function getDataBankListingById(listingId: string, viewerId: string
 export async function createDataBankListing(authorId: string, input: CreateDataBankListingInput) {
   await assertVerifiedProfessional(authorId);
 
+  const requestedDatasetId = input.datasetId ?? null;
+  const listingData = {
+    authorId,
+    datasetId: requestedDatasetId,
+    title: input.title,
+    summary: input.summary,
+    clinicalCategory: input.clinicalCategory,
+    methodologyNote: input.methodologyNote,
+    sampleCount: input.sampleCount,
+    channelsSpec: input.channelsSpec,
+    samplingRateHz: input.samplingRateHz,
+    priceCredits: input.priceCredits,
+    previewMetricsJson: JSON.stringify(input.previewMetrics),
+    payloadCsvJson: input.payloadCsv,
+    status: 'PUBLISHED' as const,
+  };
+
+  const isPgMode =
+    getStateStoreBundle().mode === 'postgres' ||
+    getStateStoreConfig().backend === 'postgres';
+
+  if (requestedDatasetId !== null && isPgMode) {
+    const row = await prisma.$transaction(async (tx) => {
+      await assertDatasetOwnershipForListing(requestedDatasetId, authorId, { tx });
+      return tx.dataBankListing.create({
+        data: listingData,
+        include: listingInclude,
+      });
+    });
+    return formatListing(row, authorId, true);
+  }
+
+  if (requestedDatasetId !== null) {
+    await assertDatasetOwnershipForListing(requestedDatasetId, authorId);
+  }
+
   const row = await prisma.dataBankListing.create({
-    data: {
-      authorId,
-      datasetId: input.datasetId ?? null,
-      title: input.title,
-      summary: input.summary,
-      clinicalCategory: input.clinicalCategory,
-      methodologyNote: input.methodologyNote,
-      sampleCount: input.sampleCount,
-      channelsSpec: input.channelsSpec,
-      samplingRateHz: input.samplingRateHz,
-      priceCredits: input.priceCredits,
-      previewMetricsJson: JSON.stringify(input.previewMetrics),
-      payloadCsvJson: input.payloadCsv,
-      status: 'PUBLISHED',
-    },
+    data: listingData,
     include: listingInclude,
   });
 

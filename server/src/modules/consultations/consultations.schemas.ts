@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { clinicalCategories } from '../neural-db/neural-db.schemas.js';
+import { datasetIdSchema } from '../state-store/eeg-dataset.repository.js';
 
 export const consultationStatuses = [
   'OPEN',
@@ -10,7 +11,7 @@ export const consultationStatuses = [
 ] as const;
 
 export const listConsultationsQuerySchema = z.object({
-  scope: z.enum(['all', 'mine', 'queue']).optional().default('all'),
+  scope: z.enum(['all', 'mine', 'queue']).optional().default('mine'),
   clinicalCategory: z.enum(clinicalCategories).optional(),
   status: z.enum(consultationStatuses).optional(),
 });
@@ -20,7 +21,7 @@ export const createConsultationSchema = z.object({
   symptomSummary: z.string().trim().min(10, 'Mô tả triệu chứng tối thiểu 10 ký tự').max(2000),
   clinicalCategory: z.enum(clinicalCategories),
   bountyCredits: z.number().int().min(0).max(10000).default(50),
-  datasetId: z.string().trim().min(1).max(80).optional(),
+  datasetId: datasetIdSchema.nullable().optional(),
   neuralSampleId: z.string().uuid().optional(),
 });
 

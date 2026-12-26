@@ -1,7 +1,8 @@
-import type { ClinicalCategory, ConsultationStatus, Prisma } from '@prisma/client';
+import type { ClinicalCategory, ConsultationStatus, Prisma, Role } from '@prisma/client';
 import { prisma } from '../../lib/prisma.js';
-import { AppError, badRequest, forbidden, notFound } from '../../lib/errors.js';
+import { AppError, badRequest, conflict, forbidden, notFound } from '../../lib/errors.js';
 import { assertVerifiedProfessional } from '../contributions/contributions.service.js';
+import { assertAuthorizedDatasetReference } from '../eeg/eeg-access.service.js';
 import {
   formatNeuralSample,
   neuralSampleCompactSelect,
@@ -122,7 +123,12 @@ export async function listConsultations(
     clinicalCategory?: ClinicalCategory;
     status?: ConsultationStatus;
   },
+  userRole?: Role,
 ) {
+  if ((filters.scope === 'queue' || filters.scope === 'all') && userRole !== 'ADMIN') {
+    await assertVerifiedProfessional(userId);
+  }
+
   const where: Prisma.ConsultationTicketWhereInput = {
     ...(filters.clinicalCategory ? { clinicalCategory: filters.clinicalCategory } : {}),
     ...(filters.status ? { status: filters.status } : {}),
@@ -148,16 +154,38 @@ export async function listConsultations(
   return rows.map(formatTicket);
 }
 
-export async function createConsultation(userId: string, input: CreateConsultationInput) {
+export async function createConsultation(
+  userId: string,
+  input: CreateConsultationInput,
+  userRole?: Role,
+) {
   return prisma.$transaction(async (tx) => {
-    let attachedSample: { bsi: number; dar: number; tpaLockoutTriggered: boolean } | null = null;
+    if (input.datasetId != null) {
+      await assertAuthorizedDatasetReference({
+        datasetId: input.datasetId,
+        actorUserId: userId,
+        policy: 'OWNER_ONLY',
+        tx,
+        lockForShare: true,
+      });
+    }
+
+    let attachedSample: {
+      uploaderId: string;
+      bsi: number;
+      dar: number;
+      tpaLockoutTriggered: boolean;
+    } | null = null;
     if (input.neuralSampleId) {
       attachedSample = await tx.neuralTrainingSample.findUnique({
         where: { id: input.neuralSampleId },
-        select: { bsi: true, dar: true, tpaLockoutTriggered: true },
+        select: { uploaderId: true, bsi: true, dar: true, tpaLockoutTriggered: true },
       });
       if (!attachedSample) {
         throw notFound('Mẫu điện não Neural DB đính kèm không tồn tại.');
+      }
+      if (attachedSample.uploaderId !== userId && userRole !== 'ADMIN') {
+        throw forbidden('Bạn chỉ có thể đính kèm mẫu sóng não do chính bạn tải lên.');
       }
     }
 
@@ -300,6 +328,10 @@ export async function replyToConsultation(
 
     if (ticket.status === 'ACCEPTED' || ticket.status === 'CANCELLED') {
       throw badRequest('Ca tư vấn này đã đóng hoặc đã nghiệm thu kết quả.');
+    }
+
+    if (ticket.status === 'CLAIMED' && ticket.claimedById && ticket.claimedById !== responderId) {
+      throw conflict('Ca tư vấn này đang được bác sĩ khác tiếp nhận', 'TICKET_CLAIMED_BY_OTHER');
     }
 
     const responderTier = (profile.title || 'Chuyên gia Đã xác minh').slice(0, 60);

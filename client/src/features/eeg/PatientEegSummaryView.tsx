@@ -43,6 +43,13 @@ export interface PatientEegSummaryViewProps {
   sharingDoctorBusy: boolean;
   sharedDoctorUsernames: string[];
   feedback: { tone: 'success' | 'error'; text: string } | null;
+  csvClientTruncation?: {
+    originalChars: number;
+    analyzedChars: number;
+    filename: string;
+  } | null;
+  deidentifiedConfirmed?: boolean;
+  onDeidentifiedConfirmedChange?: (checked: boolean) => void;
   onTriggerCsvUpload: () => void;
   onSelectCase: (caseId: string) => void;
   onSaveSimple: (note: string) => void;
@@ -445,6 +452,9 @@ export function PatientEegSummaryView({
   sharingDoctorBusy,
   sharedDoctorUsernames,
   feedback,
+  csvClientTruncation,
+  deidentifiedConfirmed = false,
+  onDeidentifiedConfirmedChange,
   onTriggerCsvUpload,
   onSelectCase,
   onSaveSimple,
@@ -663,6 +673,55 @@ export function PatientEegSummaryView({
           </span>
         </div>
       )}
+
+      {sourceMode === 'csv' && csvClientTruncation && (
+        <div
+          role="status"
+          className="rounded-xl border border-amber-300 bg-amber-50 px-3.5 py-2.5 flex items-start gap-2 text-xs text-amber-950"
+        >
+          <AlertCircle className="size-4 text-amber-700 shrink-0 mt-0.5" aria-hidden />
+          <span>
+            <strong>Tệp CSV đã được cắt gọn theo giới hạn dung lượng trình duyệt</strong> — Tệp{' '}
+            <span className="font-mono">{csvClientTruncation.filename}</span> ({csvClientTruncation.originalChars.toLocaleString('vi-VN')} ký tự) vượt ngưỡng 350.000 ký tự nên chỉ giữ{' '}
+            {csvClientTruncation.analyzedChars.toLocaleString('vi-VN')} ký tự đầu tại ranh giới dòng hoàn chỉnh trước khi tải lên.
+          </span>
+        </div>
+      )}
+
+      {analysis?.dataIntegrity?.isTruncated && (
+        <div
+          role="status"
+          className="rounded-xl border border-amber-300 bg-amber-50 px-3.5 py-2.5 flex items-start gap-2 text-xs text-amber-950"
+        >
+          <AlertCircle className="size-4 text-amber-700 shrink-0 mt-0.5" aria-hidden />
+          <span>
+            <strong>Dữ liệu phân tích trên máy chủ bị giới hạn</strong> (
+            {analysis.dataIntegrity.limitType === 'DURATION_LIMIT'
+              ? 'Giới hạn thời lượng'
+              : 'Giới hạn số dòng'}
+            ): đã đọc {analysis.dataIntegrity.analyzedRowCount.toLocaleString('vi-VN')} /{' '}
+            {analysis.dataIntegrity.originalRowCount.toLocaleString('vi-VN')} dòng.
+            {analysis.dataIntegrity.truncationReason ? ` ${analysis.dataIntegrity.truncationReason}` : ''}
+            {analysis.dataIntegrity.missingValueCount > 0
+              ? ` · Có ${analysis.dataIntegrity.missingValueCount} giá trị thiếu.`
+              : ''}
+          </span>
+        </div>
+      )}
+
+      {analysis?.channelMapping?.droppedChannels &&
+        analysis.channelMapping.droppedChannels.length > 0 && (
+          <div
+            role="status"
+            className="rounded-xl border border-amber-300 bg-amber-50 px-3.5 py-2 flex items-start gap-2 text-xs text-amber-950"
+          >
+            <AlertCircle className="size-4 text-amber-700 shrink-0 mt-0.5" aria-hidden />
+            <span>
+              Kênh vật lý không đưa vào phân tích 6 kênh:{' '}
+              <strong>{analysis.channelMapping.droppedChannels.join(', ')}</strong> (không bị giả lập hay xóa âm thầm).
+            </span>
+          </div>
+        )}
 
       {analysisError && <Alert tone="error">{analysisError}</Alert>}
       {feedback && (
@@ -950,6 +1009,28 @@ export function PatientEegSummaryView({
                   className="bg-white text-xs"
                 />
               </div>
+
+              {!savedDatasetId && (
+                <label
+                  htmlFor="patient-eeg-deid-confirm"
+                  className="flex items-start gap-2 rounded-xl border border-[#DCE6DF] bg-white px-3 py-2.5 text-xs text-[#262624] cursor-pointer"
+                >
+                  <input
+                    id="patient-eeg-deid-confirm"
+                    type="checkbox"
+                    checked={deidentifiedConfirmed}
+                    onChange={(e) => onDeidentifiedConfirmedChange?.(e.target.checked)}
+                    className="mt-0.5 size-4 rounded border-[#DCE6DF] accent-[#16A34A] text-[#16A34A] shrink-0"
+                  />
+                  <span className="leading-relaxed">
+                    Tôi tự xác nhận bản ghi/tệp này đã loại bỏ thông tin nhận diện cá nhân trước khi lưu hoặc gửi bác sĩ{' '}
+                    <span className="text-[#6E6D68]">
+                      (đây là xác nhận của bạn, hệ thống không tự động xóa dữ liệu định danh PHI)
+                    </span>
+                    .
+                  </span>
+                </label>
+              )}
 
               <div className="space-y-2">
                 <Button

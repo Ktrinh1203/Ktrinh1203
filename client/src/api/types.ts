@@ -717,7 +717,26 @@ export interface QeegBandPowers {
 
 export interface QeegAnalysisResult {
   status: 'SUCCESS';
-  engineSource: 'python_qeeg_service' | 'ts_dsp_fallback';
+  engineSource?: 'python_qeeg_service' | 'ts_dsp_fallback';
+  featureSchemaVersion?: string;
+  dataIntegrity?: {
+    isTruncated: boolean;
+    originalRowCount: number;
+    analyzedRowCount: number;
+    limitType: 'NONE' | 'ROW_COUNT_LIMIT' | 'DURATION_LIMIT';
+    maxSupportedRows: number;
+    truncationReason: string | null;
+    missingValueCount: number;
+    invalidTimestampCount: number;
+  };
+  channelMapping?: {
+    physicalChannels: string[];
+    processedChannels: string[];
+    droppedChannels: string[];
+    missingPrimaryChannels: string[];
+    physicalReference: string | null;
+    impedanceAvailable: boolean;
+  };
   caseId: string;
   clinicalCategory: ClinicalCategory;
   classificationLabel: NeuralLabel;
@@ -788,6 +807,8 @@ export interface NeuralTrainingSampleItem {
   };
   verifiedById: string | null;
   deidentifiedConfirmed: boolean;
+  engineSource?: string;
+  featureSchemaVersion?: string;
   createdAt: string;
   uploader?: UserSummary;
   verifiedBy?: UserSummary | null;

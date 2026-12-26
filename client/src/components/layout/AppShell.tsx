@@ -1,5 +1,5 @@
 import { Suspense, useEffect, useRef, useState, type FormEvent } from 'react';
-import { Link, NavLink, Outlet, useNavigate } from 'react-router';
+import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router';
 import { useQuery } from '@tanstack/react-query';
 import {
   Home,
@@ -24,6 +24,7 @@ import {
   type LucideIcon,
 } from 'lucide-react';
 import { Avatar, cn } from '../ui';
+import { ErrorBoundary } from '../ui/ErrorBoundary';
 import { assetUrl } from '../../lib/assets';
 import { useAuth } from '../../features/auth/AuthContext';
 import { ACCOUNT_ROLE_LABELS, useMode } from '../../context/ModeContext';
@@ -317,6 +318,7 @@ function AppShellContent() {
     verificationStatus,
   } = useMode();
   const navigate = useNavigate();
+  const location = useLocation();
   const [globalSearch, setGlobalSearch] = useState('');
 
   useRealtimeEvents(Boolean(user));
@@ -573,9 +575,11 @@ function AppShellContent() {
             </div>
           )}
 
-          <Suspense fallback={<OutletFallback />}>
-            <Outlet />
-          </Suspense>
+          <ErrorBoundary resetKey={location.pathname} label="Nội dung trang">
+            <Suspense fallback={<OutletFallback />}>
+              <Outlet />
+            </Suspense>
+          </ErrorBoundary>
         </main>
       </div>
 

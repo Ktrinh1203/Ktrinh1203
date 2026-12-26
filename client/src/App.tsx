@@ -1,6 +1,7 @@
 import { Suspense, lazy } from 'react';
-import { Navigate, Route, Routes } from 'react-router';
+import { Navigate, Route, Routes, useLocation } from 'react-router';
 import { AppShell } from './components/layout/AppShell';
+import { ErrorBoundary } from './components/ui/ErrorBoundary';
 import {
   GuestOnly,
   RequireAdmin,
@@ -69,9 +70,12 @@ function RouteFallback() {
 }
 
 export function App() {
+  const location = useLocation();
+
   return (
-    <Suspense fallback={<RouteFallback />}>
-      <Routes>
+    <ErrorBoundary resetKey={location.pathname} label="Ứng dụng NeuroLink">
+      <Suspense fallback={<RouteFallback />}>
+        <Routes>
         <Route path="/" element={<LandingPage />} />
         <Route
           path="/login"
@@ -134,5 +138,6 @@ export function App() {
         </Route>
       </Routes>
     </Suspense>
+    </ErrorBoundary>
   );
 }

@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import { getAuth, requireAuth } from '../../middleware/auth.js';
+import { financialLimiter } from '../../middleware/rateLimit.js';
 import { redeemRewardSchema } from './rewards.schemas.js';
 import * as rewardsService from './rewards.service.js';
 
@@ -25,7 +26,7 @@ rewardsRouter.get('/catalog', async (req, res) => {
   res.json({ items });
 });
 
-rewardsRouter.post('/redeem', async (req, res) => {
+rewardsRouter.post('/redeem', financialLimiter, async (req, res) => {
   const auth = getAuth(req);
   const input = redeemRewardSchema.parse(req.body);
   const result = await rewardsService.redeemReward(auth.userId, input);
@@ -38,7 +39,7 @@ rewardsRouter.get('/my-redemptions', async (req, res) => {
   res.json({ redemptions });
 });
 
-rewardsRouter.post('/claim-onboarding-grant', async (req, res) => {
+rewardsRouter.post('/claim-onboarding-grant', financialLimiter, async (req, res) => {
   const auth = getAuth(req);
   const result = await rewardsService.claimOnboardingGrant(auth.userId);
   res.json(result);

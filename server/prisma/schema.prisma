@@ -218,6 +218,67 @@ enum DeviceAlertSeverity {
 }
 
 // ---------------------------------------------------------------------------
+// Phase 5A: EEG Governance, Raw Artifacts & Communities Enums
+// ---------------------------------------------------------------------------
+
+enum EegDatasetStatus {
+  RAW_RECORDING
+  REVIEW_PENDING
+  ANALYZED
+  ARCHIVED
+}
+
+enum EegConsentScope {
+  CLINICAL_REVIEW
+  CONSULTATION
+  RESEARCH_DEIDENTIFIED
+  MARKETPLACE_LISTING
+  AI_TRAINING
+}
+
+enum EegConsentStatus {
+  ACTIVE
+  REVOKED
+  EXPIRED
+}
+
+enum EegAuditAction {
+  DATASET_REGISTERED
+  CONSENT_GRANTED
+  CONSENT_REVOKED
+  CONSENT_EXPIRED
+  DATASET_ACCESSED
+  DATASET_EXPORTED
+  MARKETPLACE_LISTED
+  RAW_ARTIFACT_UPLOADED
+  RAW_ARTIFACT_DELETED
+}
+
+enum EegArtifactFormat {
+  CSV
+  EDF_PLUS
+  BDF_PLUS
+}
+
+enum EegStorageProvider {
+  LOCAL_PRIVATE
+  S3_COMPATIBLE
+}
+
+enum CommunityCategory {
+  CLINICAL
+  RESEARCH
+  PATIENT
+  GENERAL
+}
+
+enum CommunityMemberRole {
+  MEMBER
+  MODERATOR
+  LEAD
+}
+
+// ---------------------------------------------------------------------------
 // Accounts
 // ---------------------------------------------------------------------------
 
@@ -276,6 +337,14 @@ model User {
   payoutRequestsReviewed        PayoutRequest[]       @relation("PayoutReviewer")
   hardwareDevices               HardwareDevice[]      @relation("UserHardwareDevices")
   deviceRecordingSessions       DeviceRecordingSession[] @relation("UserDeviceSessions")
+  eegDatasets                   EegDataset[]             @relation("UserEegDatasets")
+  eegConsentsGranted            EegConsentGrant[]        @relation("EegConsentOwner")
+  eegConsentsReceived           EegConsentGrant[]        @relation("EegConsentGrantee")
+  eegConsentsRevoked            EegConsentGrant[]        @relation("EegConsentRevoker")
+  eegAccessAuditLogsActed       EegAccessAuditLog[]      @relation("EegAuditActor")
+  eegAccessAuditLogsTargeted    EegAccessAuditLog[]      @relation("EegAuditTarget")
+  eegRawArtifactsUploaded       EegRawArtifact[]         @relation("EegRawArtifactUploader")
+  communityMemberships          CommunityMember[]        @relation("UserCommunityMemberships")
 
   @@index([displayName])
 }
@@ -1022,4 +1091,189 @@ model DeviceRecordingSession {
 
   @@index([deviceId, startedAt(sort: Desc)])
   @@index([ownerId, startedAt(sort: Desc)])
+}
+
+// ---------------------------------------------------------------------------
+// Phase 5A: EEG Governance, Raw Artifacts & Communities
+// ---------------------------------------------------------------------------
+
+model EegDataset {
+  id                       String           @id @db.VarChar(80)
+  ownerId                  String           @db.Uuid
+  owner                    User             @relation("UserEegDatasets", fields: [ownerId], references: [id], onDelete: Restrict)
+  patientCode              String           @db.VarChar(80)
+  title                    String           @db.VarChar(200)
+  recordedAt               DateTime?
+  displayDate              String           @db.VarChar(40)
+  durationLabel            String           @db.VarChar(60)
+  durationSec              Float?
+  samplingRateLabel        String           @db.VarChar(40)
+  samplingRateHz           Int?
+  channelsCount            Int
+  montage                  String           @db.VarChar(200)
+  filterConfig             String           @db.VarChar(160)
+  status                   EegDatasetStatus @default(RAW_RECORDING)
+  clinicalNote             String           @default("") @db.Text
+  deidentifiedAttested     Boolean          @default(false)
+  deidentifiedAttestedAt   DateTime?
+  deidentificationVerified Boolean          @default(false)
+  sourceOrigin             String           @default("PLATFORM") @db.VarChar(40)
+  createdAt                DateTime         @default(now())
+  updatedAt                DateTime         @updatedAt
+  deletedAt                DateTime?
+
+  consentGrants   EegConsentGrant[]
+  accessAuditLogs EegAccessAuditLog[]
+  rawArtifacts    EegRawArtifact[]
+
+  // Deferred Phase 5D back-relations (enable ONLY after Stage 7/8 backfill verifies 0 orphans):
+  // neuralSamples           NeuralTrainingSample[]
+  // dataBankListings        DataBankListing[]
+  // consultationTickets     ConsultationTicket[]
+  // deviceRecordingSessions DeviceRecordingSession[]
+
+  @@index([ownerId, createdAt(sort: Desc)])
+  @@index([status, createdAt(sort: Desc)])
+  @@index([deletedAt])
+}
+
+model ConsentPolicyVersion {
+  id             String    @id @default(uuid()) @db.Uuid
+  versionCode    String    @unique @db.VarChar(40)
+  title          String    @db.VarChar(200)
+  summary        String    @db.Text
+  documentSha256 String    @db.VarChar(64)
+  effectiveFrom  DateTime
+  supersededAt   DateTime?
+  isActive       Boolean   @default(true)
+  createdAt      DateTime  @default(now())
+
+  consentGrants EegConsentGrant[]
+
+  @@index([isActive, effectiveFrom(sort: Desc)])
+}
+
+model EegConsentGrant {
+  id                       String               @id @default(uuid()) @db.Uuid
+  datasetId                String               @db.VarChar(80)
+  dataset                  EegDataset           @relation(fields: [datasetId], references: [id], onDelete: Restrict)
+  ownerId                  String               @db.Uuid
+  owner                    User                 @relation("EegConsentOwner", fields: [ownerId], references: [id], onDelete: Restrict)
+  granteeUserId            String?              @db.Uuid
+  granteeUser              User?                @relation("EegConsentGrantee", fields: [granteeUserId], references: [id], onDelete: Restrict)
+  policyVersionId          String               @db.Uuid
+  policyVersion            ConsentPolicyVersion @relation(fields: [policyVersionId], references: [id], onDelete: Restrict)
+  scope                    EegConsentScope      @default(CLINICAL_REVIEW)
+  purpose                  String               @db.VarChar(500)
+  status                   EegConsentStatus     @default(ACTIVE)
+  grantedAt                DateTime             @default(now())
+  expiresAt                DateTime?
+  revokedAt                DateTime?
+  revokedByUserId          String?              @db.Uuid
+  revokedByUser            User?                @relation("EegConsentRevoker", fields: [revokedByUserId], references: [id], onDelete: SetNull)
+  revocationReason         String?              @db.VarChar(500)
+  granteeTitleSnapshot     String?              @db.VarChar(120)
+  granteeSpecialtySnapshot String?              @db.VarChar(160)
+  createdAt                DateTime             @default(now())
+  updatedAt                DateTime             @updatedAt
+
+  auditLogs EegAccessAuditLog[]
+
+  @@index([datasetId, status])
+  @@index([granteeUserId, status])
+  @@index([ownerId, status])
+  @@index([expiresAt])
+}
+
+model EegAccessAuditLog {
+  id                       String           @id @default(uuid()) @db.Uuid
+  legacyEntryId            String?          @unique @db.VarChar(80)
+  datasetId                String           @db.VarChar(80)
+  dataset                  EegDataset       @relation(fields: [datasetId], references: [id], onDelete: Restrict)
+  actorUserId              String?          @db.Uuid
+  actorUser                User?            @relation("EegAuditActor", fields: [actorUserId], references: [id], onDelete: Restrict)
+  actorUsernameSnapshot    String           @db.VarChar(80)
+  actorDisplayNameSnapshot String           @db.VarChar(160)
+  targetUserId             String?          @db.Uuid
+  targetUser               User?            @relation("EegAuditTarget", fields: [targetUserId], references: [id], onDelete: Restrict)
+  targetLabelSnapshot      String?          @db.VarChar(200)
+  consentGrantId           String?          @db.Uuid
+  consentGrant             EegConsentGrant? @relation(fields: [consentGrantId], references: [id], onDelete: Restrict)
+  action                   EegAuditAction
+  note                     String           @db.VarChar(1000)
+  ipAddress                String?          @db.VarChar(64)
+  userAgent                String?          @db.VarChar(300)
+  metadataJson             Json?
+  occurredAt               DateTime         @default(now())
+
+  @@index([datasetId, occurredAt(sort: Desc)])
+  @@index([actorUserId, occurredAt(sort: Desc)])
+  @@index([action, occurredAt(sort: Desc)])
+}
+
+model EegRawArtifact {
+  id                  String             @id @default(uuid()) @db.Uuid
+  datasetId           String             @db.VarChar(80)
+  dataset             EegDataset         @relation(fields: [datasetId], references: [id], onDelete: Restrict)
+  uploadedById        String             @db.Uuid
+  uploadedBy          User               @relation("EegRawArtifactUploader", fields: [uploadedById], references: [id], onDelete: Restrict)
+  format              EegArtifactFormat
+  storageProvider     EegStorageProvider @default(LOCAL_PRIVATE)
+  storageBucket       String             @db.VarChar(120)
+  objectKey           String             @unique @db.VarChar(500)
+  originalFilename    String             @db.VarChar(255)
+  mimeType            String             @db.VarChar(100)
+  byteSize            BigInt
+  sha256Checksum      String             @db.VarChar(64)
+  encryptionAlgorithm String             @default("AES-256-GCM") @db.VarChar(40)
+  kmsKeyVersion       String?            @db.VarChar(80)
+  sampleRateHz        Int?
+  channelsCount       Int?
+  durationSec         Float?
+  isTruncated         Boolean            @default(false)
+  retentionUntil      DateTime?
+  legalHold           Boolean            @default(false)
+  purgedAt            DateTime?
+  createdAt           DateTime           @default(now())
+  updatedAt           DateTime           @updatedAt
+
+  @@index([datasetId, createdAt(sort: Desc)])
+  @@index([sha256Checksum])
+  @@index([retentionUntil])
+}
+
+model Community {
+  id                   String            @id @db.VarChar(80)
+  code                 String            @unique @db.VarChar(40)
+  name                 String            @db.VarChar(200)
+  description          String            @db.Text
+  category             CommunityCategory
+  specialtyLabel       String            @db.VarChar(160)
+  baseMembersCount     Int               @default(0)
+  discussionsCount     Int               @default(0)
+  activeProtocolsCount Int               @default(0)
+  isVerifiedOnly       Boolean           @default(false)
+  leadInstitution      String            @db.VarChar(200)
+  createdAt            DateTime          @default(now())
+  updatedAt            DateTime          @updatedAt
+
+  members CommunityMember[]
+
+  @@index([category, isVerifiedOnly])
+}
+
+model CommunityMember {
+  id          String              @id @default(uuid()) @db.Uuid
+  communityId String              @db.VarChar(80)
+  community   Community           @relation(fields: [communityId], references: [id], onDelete: Cascade)
+  userId      String              @db.Uuid
+  user        User                @relation("UserCommunityMemberships", fields: [userId], references: [id], onDelete: Cascade)
+  role        CommunityMemberRole @default(MEMBER)
+  joinedAt    DateTime            @default(now())
+  createdAt   DateTime            @default(now())
+  updatedAt   DateTime            @updatedAt
+
+  @@unique([communityId, userId])
+  @@index([userId, joinedAt(sort: Desc)])
+  @@index([communityId, role])
 }

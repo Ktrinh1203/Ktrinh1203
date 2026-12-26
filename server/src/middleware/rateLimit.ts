@@ -30,3 +30,15 @@ export const financialLimiter = createLimiter(15, 60 * 1000);
 
 /** Global safety net. */
 export const globalLimiter = createLimiter(600, 60 * 1000);
+
+/** Hardware / Node-RED ingestion stream limiter (accommodates 1-10 Hz telemetry/sample bursts). */
+export const ingestLimiter = createLimiter(1200, 60 * 1000);
+
+/** Static assets & clinical workstation HTML limiter. */
+export const staticLimiter = createLimiter(300, 60 * 1000);
+
+/** Heavy qEEG DSP / PDF export compute limiter. */
+export const qeegComputeLimiter = createLimiter(30, 60 * 1000);
+
+/** External payment bank-transfer webhook limiter. */
+export const webhookLimiter = createLimiter(120, 60 * 1000);
