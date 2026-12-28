@@ -1,0 +1,49 @@
+# Root Docker build context ignore rules for server/Dockerfile and client/Dockerfile
+# Ensures zero secrets, local runtime state, VCS history, or oversized artifacts enter build contexts.
+
+.git
+**/node_modules
+.venv
+**/venv
+**/__pycache__
+**/*.pyc
+**/.pytest_cache
+
+# Secrets, environment files, keys, and certificates (never bake into images)
+**/.env
+**/.env.*
+!**/.env.example
+**/*.pem
+**/*.key
+**/*.crt
+
+# Logs and local runtime state/uploads/databases
+**/*.log
+**/logs
+server/data
+server/uploads
+server/uploads-test
+server/storage
+verification_docs
+**/backups
+**/dist
+**/*.sqlite*
+**/*.dump
+
+# Non-containerized workspaces, docs, and media
+mobile
+hardware
+Paper
+.github
+.vscode
+.idea
+*.md
+!README.md
+*.pdf
+*.png
+*.jpg
+
+# Explicitly preserve frontend public image/brand assets required by client Vite build
+!client/public/**
+!client/public/**/*.png
+!client/public/**/*.jpg

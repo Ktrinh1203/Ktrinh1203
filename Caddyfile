@@ -1,0 +1,198 @@
+# ==============================================================================
+# NeuroLink V1.1 — Caddy v2 Reverse Proxy Configuration (Phase 5D-DEP-5D)
+# ==============================================================================
+# TLS MODES:
+#   1. Local / loopback HTTPS (default `STAGING_SITE_ADDRESS=localhost`):
+#      Caddy automatically provisions a local self-signed certificate via its
+#      internal CA (untrusted by external browsers until local CA is trusted).
+#   2. Private LAN hostname / IP without public DNS:
+#      Set `STAGING_SITE_ADDRESS=<lan-host-or-ip>` and uncomment `tls internal`
+#      inside the main site block (local CA, untrusted externally).
+#   3. Public HTTPS (verified production/staging DNS):
+#      Set `STAGING_SITE_ADDRESS=your-real-domain.example`, ensure ports 80/443
+#      are publicly reachable, uncomment `email` in global options, and Caddy
+#      provisions ACME TLS automatically. Without public DNS, ACME cannot verify.
+# ==============================================================================
+
+{
+	# Reduce attack surface; healthchecks use the dedicated loopback site on :2020.
+	admin off
+
+	# Uncomment with a real operations address when using public ACME TLS:
+	# email ops@yourdomain.example
+
+	servers {
+		timeouts {
+			read_body 60s
+			read_header 15s
+			# Keep write timeout disabled globally so long-lived SSE (/api/realtime/stream)
+			# and WebSocket (/ws/hardware) connections are not severed mid-stream.
+			write 0s
+			idle 120s
+		}
+	}
+}
+
+# Dedicated loopback-only health endpoint for Docker Compose healthcheck.
+# Explicit http:// scheme + non-80 port + bind 127.0.0.1 bypasses auto-HTTPS.
+http://:2020 {
+	bind 127.0.0.1
+	handle /healthz {
+		respond "ok" 200
+	}
+	handle {
+		respond "Not Found" 404
+	}
+}
+
+{$STAGING_SITE_ADDRESS:localhost} {
+	# Uncomment for private LAN hostnames/IPs without public DNS (uses local CA):
+	# tls internal
+
+	# Baseline security headers applied to all proxied responses.
+	# Content-Security-Policy is intentionally NOT set here so Express's
+	# buildWorkstationCsp (/clinical-workstation) and sandbox CSP
+	# (/api/*/documents/*) remain intact.
+	header {
+		-Server
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		X-Frame-Options "DENY"
+		Permissions-Policy "camera=(), microphone=(), geolocation=(), payment=()"
+	}
+
+	# Conditional HSTS on HTTPS only (conservative 300s default for staging;
+	# raise PROXY_HSTS_MAX_AGE=31536000 once public domain & cert are verified).
+	@https protocol https
+	header @https Strict-Transport-Security "max-age={$PROXY_HSTS_MAX_AGE:300}; includeSubDomains"
+
+	# Structured JSON access logs to stdout with sensitive auth/session headers redacted.
+	log {
+		output stdout
+		format filter {
+			wrap json
+			fields {
+				request>headers>Authorization delete
+				request>headers>Cookie delete
+				request>headers>X-Device-Key delete
+				request>headers>x-device-key delete
+				request>headers>X-Nodered-Secret delete
+				request>headers>x-nodered-secret delete
+				request>headers>X-Qeeg-Internal-Token delete
+				request>headers>x-qeeg-internal-token delete
+				request>headers>X-Csrf-Token delete
+				request>headers>x-csrf-token delete
+				request>headers>X-Payment-Signature delete
+				request>headers>x-payment-signature delete
+				resp_headers>Set-Cookie delete
+			}
+		}
+	}
+
+	# 1. Block internal-only Node-RED ingest routes at the public edge.
+	#    node_red calls http://server:4000/api/devices/ingest/* directly over backend_net.
+	handle /api/devices/ingest* {
+		respond "Forbidden" 403
+	}
+
+	# 2. Long-lived SSE stream (/api/realtime/stream, 20s Express heartbeat).
+	#    Must precede /api/*; flush_interval -1 disables response buffering.
+	handle /api/realtime/stream {
+		reverse_proxy server:4000 {
+			flush_interval -1
+			header_up X-Forwarded-For {remote_host}
+			header_up X-Real-IP {remote_host}
+			transport http {
+				dial_timeout 10s
+				response_header_timeout 30s
+				read_timeout 0
+				write_timeout 0
+			}
+		}
+	}
+
+	# 3. Direct hardware WebSocket (/ws/hardware, 10s ping/pong).
+	#    Caddy handles RFC 6455 Upgrade/Connection tunneling automatically and
+	#    preserves x-device-code, x-device-key, Authorization, Origin, Cookie,
+	#    and Sec-Fetch-Site headers without injecting query-string tokens.
+	handle /ws/hardware {
+		reverse_proxy server:4000 {
+			flush_interval -1
+			header_up X-Forwarded-For {remote_host}
+			header_up X-Real-IP {remote_host}
+			transport http {
+				dial_timeout 10s
+				response_header_timeout 30s
+				read_timeout 0
+				write_timeout 0
+			}
+		}
+	}
+
+	# 4. Express REST API (/api/*, including /api/health/*, /api/payments/webhook,
+	#    /api/verifications/*/documents/*).
+	#    35MB body cap covers 3x10MB verification docs (uploadVerification.ts) and
+	#    4x5MB default media uploads (upload.ts) plus multipart framing overhead.
+	handle /api/* {
+		request_body {
+			max_size 35MB
+		}
+		reverse_proxy server:4000 {
+			header_up X-Forwarded-For {remote_host}
+			header_up X-Real-IP {remote_host}
+			transport http {
+				dial_timeout 10s
+				response_header_timeout 60s
+				read_timeout 90s
+				write_timeout 90s
+			}
+		}
+	}
+
+	# 5. Express-hosted qEEG clinical workstation (preserves Express buildWorkstationCsp).
+	handle /clinical-workstation* {
+		reverse_proxy server:4000 {
+			header_up X-Forwarded-For {remote_host}
+			header_up X-Real-IP {remote_host}
+			transport http {
+				dial_timeout 10s
+				response_header_timeout 30s
+				read_timeout 60s
+				write_timeout 60s
+			}
+		}
+	}
+
+	# 6. Express static uploaded media (/uploads/*).
+	handle /uploads* {
+		reverse_proxy server:4000 {
+			header_up X-Forwarded-For {remote_host}
+			header_up X-Real-IP {remote_host}
+			transport http {
+				dial_timeout 10s
+				response_header_timeout 30s
+				read_timeout 60s
+				write_timeout 60s
+			}
+		}
+	}
+
+	# 7. React SPA fallback (client:8080 Nginx static assets + index.html).
+	#    SPA CSP is scoped strictly to this block so Express CSPs are never overwritten.
+	handle {
+		header Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: blob: https:; connect-src 'self'; media-src 'self' blob:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'"
+		request_body {
+			max_size 1MB
+		}
+		reverse_proxy client:8080 {
+			header_up X-Forwarded-For {remote_host}
+			header_up X-Real-IP {remote_host}
+			transport http {
+				dial_timeout 10s
+				response_header_timeout 30s
+				read_timeout 30s
+				write_timeout 30s
+			}
+		}
+	}
+}
