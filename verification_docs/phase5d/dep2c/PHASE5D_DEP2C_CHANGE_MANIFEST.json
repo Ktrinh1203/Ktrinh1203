@@ -1,0 +1,321 @@
+{
+  "phase": "Phase 5D-DEP-2C",
+  "generatedAt": "2026-12-27T06:03:00Z",
+  "gitBaseline": {
+    "repo": "D:\\Antigravity\\Neurolink_V1.1",
+    "branch": "main",
+    "head": "9ae97f7bc4b7fb0b759187d41dc72749df7bcb8c",
+    "diffCachedEmpty": true,
+    "preDocsStatusShortCount": 126
+  },
+  "finalGate": "APPROVED WITH RESTRICTIONS",
+  "backupDir": "D:\\Antigravity\\Neurolink_V1.1_backups_dep2c_20261227T052439Z",
+  "validationEvidencePath": "C:\\Users\\kissk\\.gemini\\antigravity\\brain\\41533415-5fc8-44c8-b2ca-bd6b9535971e\\scratch\\phase5d_dep2c_validation.json",
+  "modifiedFiles": [
+    {
+      "path": "hardware/firmware/esp32_ads1299_bringup/wifi_ws_link.h",
+      "changeType": "modified",
+      "backedUp": true,
+      "originalSha256": "252d1ac9a0224ec9e6b23ac330cc3d9dfc07aaaed271b994bf3fe2a3d7be7d27",
+      "originalBytes": 10281,
+      "finalSha256": "4409920bb038ad4ac060bdb460e9eef4d377d05251e397b7b6634c519edd4e7a",
+      "finalBytes": 29729,
+      "reason": "Added NVS deviceCode/deviceKey auth persistence, header + first-frame JSON auth handshake, heartbeat/rx-idle tracking, structured cmd/ack lifecycle, 8-entry CmdHistoryEntry deduplication, and zero default device fallback.",
+      "testsVerified": [
+        "static source inspection (FIRMWARE COMPILATION: NOT PERFORMED; PHYSICAL HARDWARE HIL: NOT PERFORMED)"
+      ]
+    },
+    {
+      "path": "hardware/firmware/esp32_ads1299_bringup/pc_bridge.h",
+      "changeType": "modified",
+      "backedUp": true,
+      "originalSha256": "9d5b7cd61a64f4f1ed78f8d29e6c3126e2a0a2a840a476eaf99bf272572d82a5",
+      "originalBytes": 8659,
+      "finalSha256": "c7ba5720255b84a4000cb2952acc7e893886db224c99f1c5026c8e8f7f4d1164",
+      "finalBytes": 10265,
+      "reason": "Added processExternalCommandWithResult and onExtendedCommandResult callback so Wi-Fi WS command execution returns deterministic boolean status and detail strings for command ACK frames.",
+      "testsVerified": [
+        "static source inspection (FIRMWARE COMPILATION: NOT PERFORMED; PHYSICAL HARDWARE HIL: NOT PERFORMED)"
+      ]
+    },
+    {
+      "path": "hardware/firmware/esp32_ads1299_bringup/esp32_ads1299_bringup.ino",
+      "changeType": "modified",
+      "backedUp": true,
+      "originalSha256": "9404bf1c07fdb37a4729d68681972c5dc20d565a010418195a6cdc493186e7b7",
+      "originalBytes": 51354,
+      "finalSha256": "393e24c7f7be0b541b203452dded1c69eedbb665afcac8acf443616ed40b5bd0",
+      "finalBytes": 55250,
+      "reason": "Extended WIFI_SET CLI with optional deviceCode, deviceKey, heartbeat_ms, and idle_timeout_ms; updated WIFI_STATUS telemetry without leaking deviceKey; wired onWifiRemoteCommandWithAck.",
+      "testsVerified": [
+        "static source inspection (FIRMWARE COMPILATION: NOT PERFORMED; PHYSICAL HARDWARE HIL: NOT PERFORMED)"
+      ]
+    },
+    {
+      "path": "hardware/src/neurolink_bridge.py",
+      "changeType": "modified",
+      "backedUp": true,
+      "originalSha256": "150ab1ecf17ef05dbcdd66213aee54b5b3120c76b689ea254cbe78559bc9a36a",
+      "originalBytes": 26706,
+      "finalSha256": "d8fadd1142df3092a08e2d122598f489832050aff973760200924da4f0dab9d7",
+      "finalBytes": 46697,
+      "reason": "Added HardwareWsClient and hardened HardwareWsServer for fail-closed x-device-code/x-device-key + first-frame auth, query-key rejection, heartbeat/idle checks, command ACK + dedup, and zero default device fallback.",
+      "testsVerified": [
+        "python -m py_compile hardware/src/neurolink_bridge.py (exit 0)"
+      ]
+    },
+    {
+      "path": "node_red/settings.js",
+      "changeType": "modified",
+      "backedUp": true,
+      "originalSha256": "9ee69758a0a105a1886d632e50967275f346316086445a55ebc912383e6ab1c8",
+      "originalBytes": 5446,
+      "finalSha256": "85e4fb3613f16072edfb7f7dd95098caff48426c9c0275e129889bee6a17a8e0",
+      "finalBytes": 6430,
+      "reason": "Exported bounded heartbeatTtlMs, ttlSweepMs, commandTimeoutMs, fail-closed deviceAuthRequired, and canonical deviceCodeRegex in functionGlobalContext while preserving all DEP-1/DEP-2B controls.",
+      "testsVerified": [
+        "vitest.dep1.config.ts (16/16)",
+        "vitest.dep2b.config.ts (32/32)",
+        "vitest.dep2c.config.ts (30/30)",
+        "live node-red@5.0.12 Boot Run 1 & Boot Run 2"
+      ]
+    },
+    {
+      "path": "node_red/flows.json",
+      "changeType": "modified",
+      "backedUp": true,
+      "originalSha256": "b198099480064cc0bbafe634c60c017d1cabf1068cf3fe645315c5ad193b0b15",
+      "originalBytes": 58608,
+      "finalSha256": "4a9225d64bd836eeef9ca550bf0474374dfde79edd1b2d3423ed7e0e26a5c44d",
+      "finalBytes": 89149,
+      "reason": "Expanded to 69 nodes (12 http request nodes with senderr: false, 0 NL-HOLTER-01, 0 dangling wires): added fail-closed WS auth via POST /api/devices/gateway/verify-auth, heartbeat & command-ack relay, session replacement, 5s TTL sweep, strict _session command targeting, and per-session 197B binary framing.",
+      "testsVerified": [
+        "vitest.dep1.config.ts (16/16)",
+        "vitest.dep2b.config.ts (32/32)",
+        "vitest.dep2c.config.ts (30/30)",
+        "live node-red@5.0.12 Boot Run 1 (S1-S12) & Boot Run 2 (503/503)"
+      ]
+    },
+    {
+      "path": "node_red/README.md",
+      "changeType": "modified",
+      "backedUp": true,
+      "originalSha256": "120c70078fea0cbac329a0f115446a970947b4b018b79ff84834d53ebfbf9f3e",
+      "originalBytes": 5098,
+      "finalSha256": "c6f48ea8635964ab2890a53849d9a3e7ea08e349cb654bd540e9c0c891640f44",
+      "finalBytes": 8735,
+      "reason": "Documented DEP-2C WebSocket auth handshake, heartbeat/TTL sweep, command ACK lifecycle, session targeting, and new NODERED_* protocol environment variables.",
+      "testsVerified": [
+        "manual cross-check against node_red/settings.js and node_red/flows.json"
+      ]
+    },
+    {
+      "path": "server/src/modules/devices/hardware.ws.ts",
+      "changeType": "modified",
+      "backedUp": true,
+      "originalSha256": "8cd292a4212cac9c2c1aed9352d2a48aa6ab7ee6178eeadb60ac19105134f008",
+      "originalBytes": 20736,
+      "finalSha256": "09f2c34c3906a0dae0609089b104cc853bdbd538c5ce50e508767cd936896607",
+      "finalBytes": 31614,
+      "reason": "Enforced x-device-code/deviceCode validation and header/query consistency on upgrade, integrated SessionEpochGuard for stale-session and SESSION_REPLACED protection, wired CommandTracker ACK/disconnect failure handling, and added runWsTtlSweep.",
+      "testsVerified": [
+        "npm run typecheck (exit 0)",
+        "npm run build (exit 0)",
+        "vitest.dep1.config.ts (16/16)",
+        "vitest.dep2c.config.ts (30/30)"
+      ]
+    },
+    {
+      "path": "server/src/modules/devices/devices.service.ts",
+      "changeType": "modified",
+      "backedUp": true,
+      "originalSha256": "62ad50136a6c68602ae58e44551858ead7f1189d28e4682e01c47242e4787685",
+      "originalBytes": 39015,
+      "finalSha256": "bc7af66cb7a44a84d48f7e36db13647f1c756fc722e3f83c864fcfeff3d63da1",
+      "finalBytes": 50118,
+      "reason": "Implemented verifyGatewayDeviceAuth, handleIngestCommandAck, handleIngestHeartbeat (with stale sessionSeq guard, OFFLINE transition, and active-WS supersession), tracked sendDeviceCommand + getDeviceCommandStatus, and strict authenticatedDevice identity enforcement.",
+      "testsVerified": [
+        "npm run typecheck (exit 0)",
+        "npm run build (exit 0)",
+        "vitest.dep2b.config.ts (32/32)",
+        "vitest.dep2c.config.ts (30/30)"
+      ]
+    },
+    {
+      "path": "server/src/modules/devices/devices.routes.ts",
+      "changeType": "modified",
+      "backedUp": true,
+      "originalSha256": "0bec0698a8afe6b5498c0a36da49bba5f6b84c023c538fd549064d3a6bed1845",
+      "originalBytes": 6846,
+      "finalSha256": "c89bfb84a62dcb12acfe6f77f28c71757369c466ca2ffafbe8fb9de8238cf686",
+      "finalBytes": 8871,
+      "reason": "Added x-nodered-secret-gated POST /api/devices/gateway/verify-auth (returning { ok: result.verified, ...result }), POST /api/devices/ingest/command-ack, POST /api/devices/ingest/heartbeat, and auth-protected GET /api/devices/:id/commands/:commandId.",
+      "testsVerified": [
+        "npm run typecheck (exit 0)",
+        "npm run build (exit 0)",
+        "vitest.dep2c.config.ts (30/30)"
+      ]
+    },
+    {
+      "path": "server/src/modules/devices/devices.schemas.ts",
+      "changeType": "modified",
+      "backedUp": true,
+      "originalSha256": "dc0a1046b4d265d0cdc0cc35dfb0178528fc4cb0d68826088d314d715fb7db26",
+      "originalBytes": 7131,
+      "finalSha256": "2bc83ede8220a8dc5a2ea5285327cabe37cdab5a5d291bd9e0f19a76f3cc01aa",
+      "finalBytes": 9217,
+      "reason": "Added deviceCodeSchema (aligned with DEVICE_CODE_REGEX), gatewayVerifyAuthSchema, ingestCommandAckSchema, and ingestHeartbeatSchema (including status enum ONLINE | STREAMING | OFFLINE).",
+      "testsVerified": [
+        "npm run typecheck (exit 0)",
+        "npm run build (exit 0)",
+        "vitest.dep2c.config.ts (30/30)"
+      ]
+    },
+    {
+      "path": "server/src/config/env.ts",
+      "changeType": "modified",
+      "backedUp": false,
+      "originalSha256": null,
+      "originalBytes": null,
+      "gitHeadBlobSha256": "48b6e22aa7932976c411fa8d7bee343a48bd67575d11d8827868df0dd4709a0b",
+      "gitHeadBlobBytes": 4308,
+      "backupNote": "Not included in the 13-file DEP-2C backup_manifest.json; modified additively in DEP-2C to add boundedIntEnv helper and optional DEVICE_* timing/retry env vars on top of existing DEP-1 working-tree additions (QEEG_INTERNAL_TOKEN, WS_REQUIRE_ORIGIN).",
+      "finalSha256": "4207fe6fdd1ce84660c53918f420678ae40d26bfb8c7e491d353e28e41061812",
+      "finalBytes": 5379,
+      "reason": "Added bounded optional environment variables DEVICE_HEARTBEAT_INTERVAL_MS, DEVICE_OFFLINE_TTL_MS, DEVICE_COMMAND_TIMEOUT_MS, DEVICE_TTL_SWEEP_INTERVAL_MS, and DEVICE_IDEMPOTENT_MAX_RETRIES.",
+      "testsVerified": [
+        "npm run typecheck (exit 0)",
+        "npm run build (exit 0)",
+        "vitest.dep1.config.ts (16/16)",
+        "vitest.dep2c.config.ts (30/30)"
+      ]
+    },
+    {
+      "path": "server/tests/dep1_security.unit.test.ts",
+      "changeType": "modified",
+      "backedUp": true,
+      "originalSha256": "87a347c8c3e54d2a5b94feff3c365bb2c8383a63b917419655854cd991b23412",
+      "originalBytes": 26878,
+      "finalSha256": "68fdb08261d3ef0e2f9c623b8bc5049b704529516a1347906d637a7959fbb8ae",
+      "finalBytes": 27902,
+      "reason": "Updated fn-build-cmd test fixture (L354-L392) to supply authenticated session state and verify targeted _session and structured cmd envelope.",
+      "testsVerified": [
+        "vitest.dep1.config.ts (16/16)"
+      ]
+    },
+    {
+      "path": "server/tests/dep2b_nodered_reliability.unit.test.ts",
+      "changeType": "modified",
+      "backedUp": true,
+      "originalSha256": "47db1fc431442d9e628e525a2a699e9d4d6007b3098931674ceb68bab46e4a51",
+      "originalBytes": 46363,
+      "finalSha256": "e04193199aec4928932d522c901af7e8e94e12d08796994e1bf93247400a0c5e",
+      "finalBytes": 48986,
+      "reason": "Updated createNodeContext mock session state (L125-L175) and fn-build-cmd assertion (L1271-L1335) for authenticated session targeting and structured cmd envelope.",
+      "testsVerified": [
+        "vitest.dep2b.config.ts (32/32)"
+      ]
+    }
+  ],
+  "createdFiles": [
+    {
+      "path": "server/src/modules/devices/device-protocol.ts",
+      "changeType": "created",
+      "originalSha256": null,
+      "originalBytes": null,
+      "finalSha256": "7605e08e1b956ca85d2243786dc0153a8c3df0a69a05007b1baa612d9b0f0b95",
+      "finalBytes": 14814,
+      "reason": "Pure in-memory device protocol module providing DEVICE_CODE_REGEX, IDEMPOTENT_COMMANDS, getDeviceProtocolConfig(), CommandTracker (bounded 500-record LRU + timeout/retry/late-ACK guards), and SessionEpochGuard.",
+      "testsVerified": [
+        "npm run typecheck (exit 0)",
+        "npm run build (exit 0)",
+        "vitest.dep2c.config.ts (30/30)"
+      ]
+    },
+    {
+      "path": "server/vitest.dep2c.config.ts",
+      "changeType": "created",
+      "originalSha256": null,
+      "originalBytes": null,
+      "finalSha256": "cba794e41ca068a8b3e1194737cfbf478841591f3cb00c6b90374cd8bfc1993b",
+      "finalBytes": 531,
+      "reason": "Standalone no-PostgreSQL Vitest configuration for Phase 5D-DEP-2C device protocol and contract test suite.",
+      "testsVerified": [
+        "vitest.dep2c.config.ts (30/30)"
+      ]
+    },
+    {
+      "path": "server/tests/dep2c_device_protocol.unit.test.ts",
+      "changeType": "created",
+      "originalSha256": null,
+      "originalBytes": null,
+      "finalSha256": "044c75e1775e266655d554d54070d05ce9d8e96a92b9986246256a6aeebeb0c7",
+      "finalBytes": 53007,
+      "reason": "30-case unit and cross-layer contract suite covering Authentication, Command ACK Lifecycle, Heartbeat/TTL/Stale Session, Session Targeting & Isolation, and Device Identity Hardening / Zero NL-HOLTER-01 Fallback.",
+      "testsVerified": [
+        "vitest.dep2c.config.ts (30/30)"
+      ]
+    }
+  ],
+  "contractBugsFixedDuringTesting": [
+    {
+      "id": "CONTRACT-BUG-1",
+      "discoveredAt": "Wave 4A initial dep2c suite run (28/30)",
+      "summary": "POST /api/devices/gateway/verify-auth lacked ok: true in its response body while Node-RED fn-handle-auth-result required body.ok === true && body.verified === true and case-sensitive deviceCode matching.",
+      "resolution": "Added ok: result.verified in server/src/modules/devices/devices.routes.ts#L148-L155 and normalized case-insensitive deviceCode matching in node_red/flows.json (fn-handle-auth-result and fn-decode-esp32).",
+      "verifiedBy": "server/tests/dep2c_device_protocol.unit.test.ts#L510-L539 (30/30 PASS) and live node-red@5.0.12 Boot Run 1 (S3)"
+    },
+    {
+      "id": "CONTRACT-BUG-2",
+      "discoveredAt": "Wave 4A initial dep2c suite run (28/30)",
+      "summary": "ingestHeartbeatSchema and handleIngestHeartbeat stripped status: 'OFFLINE' sent by Node-RED fn-ttl-sweep, preventing gateway TTL eviction from marking devices OFFLINE in Express.",
+      "resolution": "Added status: z.enum(['ONLINE', 'STREAMING', 'OFFLINE']).optional() in server/src/modules/devices/devices.schemas.ts#L173-L187 and explicit OFFLINE handling (with active-WS-session precedence and CommandTracker.failByDeviceDisconnect) in server/src/modules/devices/devices.service.ts#L1060-L1102.",
+      "verifiedBy": "server/tests/dep2c_device_protocol.unit.test.ts#L982-L1020 (30/30 PASS) and live node-red@5.0.12 Boot Run 1 (S12)"
+    }
+  ],
+  "testUpdatesTransparent": [
+    {
+      "file": "server/tests/dep1_security.unit.test.ts",
+      "lines": "L322-L392",
+      "summary": "Updated fn-build-cmd test to provide authenticated session state (gwSessionByDevice, gwSessionsById with sessionSeq: 1, lastSeenAt) and assert structured cmd envelope + targeted _session; all 503/401 secret checks unchanged."
+    },
+    {
+      "file": "server/tests/dep2b_nodered_reliability.unit.test.ts",
+      "lines": "L125-L175, L1271-L1335",
+      "summary": "Updated createNodeContext mock session initialization and fn-build-cmd valid-request assertion to provide authenticated session state and verify structured cmd envelope + targeted _session; all DEFECT-1..DEFECT-5 and DEP-1 assertions unchanged."
+    }
+  ],
+  "cleanupVerification": {
+    "TEMP_DIR_EXISTS": false,
+    "TEMP_SCRIPT_EXISTS": false,
+    "TCP_1880_LISTEN": false,
+    "leftover_nodered_proc": 0,
+    "PG_PROC": 0,
+    "POSTMASTER_PID": false,
+    "TCP_5432": false,
+    "STATE_STORE_BACKEND": "unset (defaults to json)",
+    "F001_intact": true,
+    "F001_location": "server/src/modules/state-store/state-store.config.ts#L72-L88",
+    "dockerAvailable": false
+  },
+  "hardwareHil": {
+    "physicalHardwareHilPerformed": false,
+    "firmwareCompilationPerformed": false,
+    "reason": "0 USB-UART/ESP32 adapters attached on workstation (only Bluetooth virtual COM ports COM3, COM4, COM7, COM8, COM9, COM10); no pio, arduino-cli, g++, clang, or gcc compiler available."
+  },
+  "restrictedOutOfScope": [
+    "PHYSICAL HARDWARE HIL: NOT PERFORMED (no physical ESP32-ADS1299 board attached).",
+    "FIRMWARE COMPILATION: NOT PERFORMED (no C++/Arduino/PlatformIO compiler toolchain on workstation).",
+    "server/prisma/seed.ts#L1746 and #L1938 retain demo seed fixture NL-HOLTER-01 (strictly untouched outside DEP-2C).",
+    "client/src/features/eeg/HardwareDevicePanel.tsx#L895 retains NL-HOLTER-01 UI display fallback (strictly untouched outside DEP-2C; deferred to DEP-3).",
+    "PostgreSQL-backed backend unit/integration suites (npm test -w server / vitest.isolated.config.ts) not executed (PG_PROC=0, TCP_5432=False).",
+    "Docker image build and runtime healthcheck of node_red/Dockerfile not executed (dockerAvailable: false).",
+    "F-001 PostgreSQL opt-in / production guard in server/src/modules/state-store/state-store.config.ts#L72-L88 unchanged.",
+    "inj-ttl-sweep in node_red/flows.json uses static repeat: '5' (5000 ms) rather than dynamically reading NODERED_TTL_SWEEP_MS (minor observation)."
+  ],
+  "gitMutations": {
+    "commit": false,
+    "push": false,
+    "stagedFiles": 0
+  }
+}

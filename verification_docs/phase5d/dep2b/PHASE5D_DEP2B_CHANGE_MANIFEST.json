@@ -1,0 +1,229 @@
+{
+  "phase": "Phase 5D-DEP-2B",
+  "generatedAt": "2026-12-27T05:08:00Z",
+  "gitBaseline": {
+    "repo": "D:\\Antigravity\\Neurolink_V1.1",
+    "branch": "main",
+    "head": "9ae97f7bc4b7fb0b759187d41dc72749df7bcb8c",
+    "diffCachedEmpty": true,
+    "preDocsStatusShortCount": 117
+  },
+  "finalGate": "APPROVED WITH RESTRICTIONS",
+  "backupDir": "D:\\Antigravity\\Neurolink_V1.1_backups_dep2b_20261227T045011Z",
+  "validationEvidencePath": "C:\\Users\\kissk\\.gemini\\antigravity\\brain\\41533415-5fc8-44c8-b2ca-bd6b9535971e\\scratch\\phase5d_dep2b_validation.json",
+  "modifiedFiles": [
+    {
+      "path": "node_red/settings.js",
+      "changeType": "modified",
+      "originalSha256": "e5fece4b1cf3853c09bb4298d1941e979686823d91f9876427a5a29254c2e530",
+      "originalBytes": 5256,
+      "finalSha256": "9ee69758a0a105a1886d632e50967275f346316086445a55ebc912383e6ab1c8",
+      "finalBytes": 5446,
+      "reason": "Added bounded httpRequestTimeout (500..30000 ms, default 5000 ms via NODERED_HTTP_TIMEOUT_MS) while preserving all DEP-1 loopback, admin-deny, secret, and CORS controls.",
+      "defectsAddressed": [
+        "DEFECT-3"
+      ],
+      "testsVerified": [
+        "vitest.dep1.config.ts (16/16)",
+        "vitest.dep2b.config.ts (32/32)",
+        "live node-red@5.0.12 Boot 1 & Boot 2"
+      ]
+    },
+    {
+      "path": "node_red/flows.json",
+      "changeType": "modified",
+      "originalSha256": "29013ed89f24a85a9335a6129048e9964a4beba45e5eecd6228210335c274e97",
+      "originalBytes": 34791,
+      "finalSha256": "b198099480064cc0bbafe634c60c017d1cabf1068cf3fe645315c5ad193b0b15",
+      "finalBytes": 58608,
+      "reason": "Consolidated 3 WS listeners into single ws-in-gateway + link out/in fan-out (45 -> 62 nodes, 9 http request nodes with senderr: false, 4 catch nodes), added non-mutating decode/fan-out, effective sample-rate decimation alignment, HTTP status guards, and hardened 197B binary parser.",
+      "defectsAddressed": [
+        "DEFECT-1",
+        "DEFECT-2",
+        "DEFECT-3",
+        "DEFECT-5"
+      ],
+      "testsVerified": [
+        "vitest.dep1.config.ts (16/16)",
+        "vitest.dep2b.config.ts (32/32)",
+        "live node-red@5.0.12 Boot 1 & Boot 2"
+      ]
+    },
+    {
+      "path": "node_red/README.md",
+      "changeType": "modified",
+      "originalSha256": "3f5aab9b462a2532161a5596ca498e56511c7c5a84ee06d3e511b5f6660ce10b",
+      "originalBytes": 3257,
+      "finalSha256": "120c70078fea0cbac329a0f115446a970947b4b018b79ff84834d53ebfbf9f3e",
+      "finalBytes": 5098,
+      "reason": "Documented updated 4-tab flow wiring, isolated Node-RED v5.0.12 launcher commands, health/cleanup modes, container packaging caveats, and NODERED_HTTP_TIMEOUT_MS.",
+      "defectsAddressed": [
+        "DEFECT-1",
+        "DEFECT-2",
+        "DEFECT-3",
+        "DEFECT-5"
+      ],
+      "testsVerified": [
+        "manual cross-check against settings.js, flows.json, Dockerfile, and run-isolated-nodered.mjs"
+      ]
+    },
+    {
+      "path": "server/src/modules/devices/devices.service.ts",
+      "changeType": "modified",
+      "originalSha256": "6875d8def3d1aa6bf29bf18dceeeb653d3c73bebd7f153fbaa7c1445c40bce40",
+      "originalBytes": 39126,
+      "finalSha256": "62ad50136a6c68602ae58e44551858ead7f1189d28e4682e01c47242e4787685",
+      "finalBytes": 39015,
+      "reason": "Aligned ingestTelemetry LOW_BATTERY severity thresholds (< 3350 mV CRITICAL, 3350..3449 mV WARNING, >= 3450 mV none) with Node-RED fn-eval-alerts while preserving 30s alert debounce.",
+      "defectsAddressed": [
+        "DEFECT-4"
+      ],
+      "testsVerified": [
+        "npm run typecheck (server+client)",
+        "npm run build (server+client)",
+        "vitest.dep2b.config.ts (32/32)"
+      ]
+    }
+  ],
+  "createdFiles": [
+    {
+      "path": "node_red/scripts/run-isolated-nodered.mjs",
+      "changeType": "created",
+      "originalSha256": null,
+      "originalBytes": null,
+      "finalSha256": "03036798c13ae7c5a4d947f4ca422547dd4eb2ce883f4ec6c48a17e87f97adee",
+      "finalBytes": 8249,
+      "reason": "Isolated Node-RED v5.0.12 external-dir launcher, health probe, and cleanup-note CLI with fail-closed secret and outside-repo checks.",
+      "defectsAddressed": [
+        "RUNTIME-ISOLATION"
+      ],
+      "testsVerified": [
+        "node --check node_red/scripts/run-isolated-nodered.mjs",
+        "CLI checks (--help 0, --mode invalid 1, missing secret start 1, missing secret health 1, stop-note 0)"
+      ]
+    },
+    {
+      "path": "node_red/Dockerfile",
+      "changeType": "created",
+      "originalSha256": null,
+      "originalBytes": null,
+      "finalSha256": "28528bed58deae240b22f754483a62a3c613318410568180ff834ce8d9063fc8",
+      "finalBytes": 1775,
+      "reason": "Non-root node:22-alpine container packaging pinned to node-red@5.0.12 (zero contrib nodes) with read-only config and /gateway/status HEALTHCHECK (untested locally due to unavailable Docker).",
+      "defectsAddressed": [
+        "CONTAINER-PACKAGING"
+      ],
+      "testsVerified": [
+        "static inspection only (Docker unavailable on workstation)"
+      ]
+    },
+    {
+      "path": "server/vitest.dep2b.config.ts",
+      "changeType": "created",
+      "originalSha256": null,
+      "originalBytes": null,
+      "finalSha256": "f3e645fc332709a916e151ae7cd1c7c693c44be308006c07209856fb78a67ece",
+      "finalBytes": 469,
+      "reason": "Standalone no-PostgreSQL Vitest configuration for Phase 5D-DEP-2B Node-RED reliability and alert consistency unit tests.",
+      "defectsAddressed": [
+        "DEFECT-1",
+        "DEFECT-2",
+        "DEFECT-3",
+        "DEFECT-4",
+        "DEFECT-5"
+      ],
+      "testsVerified": [
+        "vitest.dep2b.config.ts (32/32)"
+      ]
+    },
+    {
+      "path": "server/tests/dep2b_nodered_reliability.unit.test.ts",
+      "changeType": "created",
+      "originalSha256": null,
+      "originalBytes": null,
+      "finalSha256": "47db1fc431442d9e628e525a2a699e9d4d6007b3098931674ceb68bab46e4a51",
+      "finalBytes": 46363,
+      "reason": "32-case unit test suite covering DEFECT-1..DEFECT-5 (including 6 DEFECT-4 boundary/alert cases) and DEP-1 security regression checks without requiring PostgreSQL.",
+      "defectsAddressed": [
+        "DEFECT-1",
+        "DEFECT-2",
+        "DEFECT-3",
+        "DEFECT-4",
+        "DEFECT-5"
+      ],
+      "testsVerified": [
+        "vitest.dep2b.config.ts (32/32)"
+      ]
+    }
+  ],
+  "protectedUnchangedFiles": [
+    {
+      "path": "node_red/package.json",
+      "baselineSha256": "e86727f6965372f0514c9b2d006241644aac49e42349fec5659daa443cc70127",
+      "verifiedSha256": "e86727f6965372f0514c9b2d006241644aac49e42349fec5659daa443cc70127",
+      "matchesBaseline": true
+    },
+    {
+      "path": "server/src/modules/devices/devices.schemas.ts",
+      "baselineSha256": "dc0a1046b4d265d0cdc0cc35dfb0178528fc4cb0d68826088d314d715fb7db26",
+      "verifiedSha256": "dc0a1046b4d265d0cdc0cc35dfb0178528fc4cb0d68826088d314d715fb7db26",
+      "matchesBaseline": true
+    },
+    {
+      "path": "server/src/modules/devices/hardware.ws.ts",
+      "baselineSha256": "8cd292a4212cac9c2c1aed9352d2a48aa6ab7ee6178eeadb60ac19105134f008",
+      "verifiedSha256": "8cd292a4212cac9c2c1aed9352d2a48aa6ab7ee6178eeadb60ac19105134f008",
+      "matchesBaseline": true
+    },
+    {
+      "path": "hardware/firmware/esp32_ads1299_bringup/wifi_ws_link.h",
+      "baselineSha256": "252d1ac9a0224ec9e6b23ac330cc3d9dfc07aaaed271b994bf3fe2a3d7be7d27",
+      "verifiedSha256": "252d1ac9a0224ec9e6b23ac330cc3d9dfc07aaaed271b994bf3fe2a3d7be7d27",
+      "matchesBaseline": true
+    },
+    {
+      "path": "hardware/firmware/esp32_ads1299_bringup/pc_bridge.h",
+      "baselineSha256": "9d5b7cd61a64f4f1ed78f8d29e6c3126e2a0a2a840a476eaf99bf272572d82a5",
+      "verifiedSha256": "9d5b7cd61a64f4f1ed78f8d29e6c3126e2a0a2a840a476eaf99bf272572d82a5",
+      "matchesBaseline": true
+    },
+    {
+      "path": "server/storage/state/eeg_datasets.json",
+      "baselineSha256": "f7debc6e7c1f885c9260a2feece545baf085e72867e61f31d9718cd83d81ebaa",
+      "verifiedSha256": "f7debc6e7c1f885c9260a2feece545baf085e72867e61f31d9718cd83d81ebaa",
+      "matchesBaseline": true
+    },
+    {
+      "path": "server/storage/state/communities.json",
+      "baselineSha256": "681d1865d3d8c8798ff889c8a03b59d106879bb47d98ea1fcd3ca907692f056e",
+      "verifiedSha256": "681d1865d3d8c8798ff889c8a03b59d106879bb47d98ea1fcd3ca907692f056e",
+      "matchesBaseline": true
+    }
+  ],
+  "cleanupVerification": {
+    "TEMP_DIR_EXISTS": false,
+    "TEMP_SCRIPT_EXISTS": false,
+    "TCP_1880_LISTEN": false,
+    "leftover_nodered_proc": 0,
+    "PG_PROC": 0,
+    "POSTMASTER_PID": false,
+    "TCP_5432": false,
+    "STATE_STORE_BACKEND": "unset (defaults to json in server/src/modules/state-store/state-store.config.ts)",
+    "F001_guard_intact": true
+  },
+  "restrictedOutOfScope": [
+    "Docker build and container runtime verification of node_red/Dockerfile (Docker unavailable on workstation).",
+    "PostgreSQL-backed server unit/integration test suites (PostgreSQL prohibited from running locally).",
+    "DEFECT-6 (WS command ACK, ping/TTL offline detection, targeted _session) deferred to DEP-2C.",
+    "hardware/ firmware/bridge auth alignment (x-device-key, Origin) deferred to DEP-2C.",
+    "client/ HardwareDevicePanel.tsx UI integration deferred to DEP-3.",
+    "qeeg_service/ Python 3.12 container lockfile deferred outside DEP-2B.",
+    "F-001 PostgreSQL production guard in server/src/modules/state-store/state-store.config.ts unchanged.",
+    "fn-build-cmd whitespace deviceCode fallback to NL-HOLTER-01 preserved (minor hardening candidate)."
+  ],
+  "gitMutations": {
+    "commit": false,
+    "push": false,
+    "stagedFiles": 0
+  }
+}

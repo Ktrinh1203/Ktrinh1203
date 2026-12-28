@@ -1,0 +1,180 @@
+{
+  "phase": "PHASE 5D-DEP-2D",
+  "generatedAtUtc": "2026-12-27T07:08:00Z",
+  "finalGate": "NOT READY",
+  "finalGateReason": "Integrated multi-service and restart-recovery testing uncovered HIGH reliability defects (DEFECT-G1, DEFECT-H7), MEDIUM/HIGH state-volatility defect (DEFECT-G2), MEDIUM contract/security/runtime defects (DEFECT-D1, DEFECT-E2, DEFECT-F-SWEEP, DEFECT-F-CLOSE, DEFECT-BIND, DEFECT-STATE-BOOT), and LOW schema drift defect (DEFECT-CM08). Zero source modifications were performed during DEP-2D.",
+  "gitBaseline": {
+    "repo": "D:\\Antigravity\\Neurolink_V1.1",
+    "branch": "main",
+    "head": "9ae97f7bc4b7fb0b759187d41dc72749df7bcb8c",
+    "diffCachedEmpty": true,
+    "preDocsStatusShortCount": 126
+  },
+  "sourceFilesModified": [],
+  "sourceFilesCreated": [],
+  "docsCreated": [
+    "verification_docs/phase5d/dep2d/PHASE5D_DEP2D_PREFLIGHT_REPORT.md",
+    "verification_docs/phase5d/dep2d/PHASE5D_DEP2D_RUNTIME_TOPOLOGY.md",
+    "verification_docs/phase5d/dep2d/PHASE5D_DEP2D_TELEMETRY_INTEGRATION.md",
+    "verification_docs/phase5d/dep2d/PHASE5D_DEP2D_ALERT_INTEGRATION.md",
+    "verification_docs/phase5d/dep2d/PHASE5D_DEP2D_QEEG_INTEGRATION.md",
+    "verification_docs/phase5d/dep2d/PHASE5D_DEP2D_COMMAND_SESSION_INTEGRATION.md",
+    "verification_docs/phase5d/dep2d/PHASE5D_DEP2D_RESTART_RECOVERY.md",
+    "verification_docs/phase5d/dep2d/PHASE5D_DEP2D_POSTGRESQL_INTEGRATION.md",
+    "verification_docs/phase5d/dep2d/PHASE5D_DEP2D_PACKAGING_REPORT.md",
+    "verification_docs/phase5d/dep2d/PHASE5D_DEP2D_REGRESSION_SECURITY_REPORT.md",
+    "verification_docs/phase5d/dep2d/PHASE5D_DEP2D_CLEANUP_REPORT.md",
+    "verification_docs/phase5d/dep2d/PHASE5D_DEP2D_CHANGE_MANIFEST.json",
+    "verification_docs/phase5d/dep2d/PHASE5D_DEP2D_FINAL_GATE.md"
+  ],
+  "defectsFound": [
+    {
+      "id": "DEFECT-G1",
+      "severity": "HIGH",
+      "location": "node_red/flows.json:1200 (fn-handle-auth-result) & server/src/modules/devices/devices.service.ts:60,1043-1058",
+      "impact": "Node-RED restart resets volatile gwSessionSeq to 0 (assigning 1 on reconnect) while Express retains pre-restart lastHeartbeatSessionSeqByDevice (e.g., 13), causing Express POST /api/devices/ingest/heartbeat to reject resumed heartbeats as STALE_SESSION and leave devices OFFLINE.",
+      "proposedFix": "Initialize gwSessionSeq monotonically using epoch milliseconds or a boot-scoped UUID/epoch tuple rather than a 1-based counter, and update Express handleIngestHeartbeat session-epoch checks accordingly.",
+      "rollback": "Revert fn-handle-auth-result in node_red/flows.json and handleIngestHeartbeat in server/src/modules/devices/devices.service.ts."
+    },
+    {
+      "id": "DEFECT-H7",
+      "severity": "HIGH",
+      "location": "server/src/lib/prisma.ts:1-6 & server/src/app.ts:132-134",
+      "impact": "After PostgreSQL restarts, Express singleton PrismaClient (6.19.3) fails 40/40 consecutive requests with HTTP 500 (P1017: Server has closed the connection) until Express restarts, while /api/health continues returning 200.",
+      "proposedFix": "Add bounded pool reconnect/retry handling on transient P1017/P1001 errors in Prisma wrapper and expose DB-backed readiness status (503 when PostgreSQL is unreachable).",
+      "rollback": "Revert server/src/lib/prisma.ts and health/readiness handler changes in server/src/app.ts."
+    },
+    {
+      "id": "DEFECT-G2",
+      "severity": "MEDIUM/HIGH",
+      "location": "server/src/modules/devices/device-protocol.ts:142-193 & server/src/modules/devices/hardware.ws.ts:59",
+      "impact": "Express restart wipes in-memory CommandTracker records (GET /commands/:commandId returns 404; command-ack returns UNKNOWN_COMMAND_ID; duplicate REC_START retry risk) and sampleRingBuffers, leaving PG HardwareDevice.status falsely ONLINE/STREAMING.",
+      "proposedFix": "Persist command lifecycle records in PostgreSQL (HardwareCommand table) and reconcile stale ONLINE/STREAMING device states on Express startup.",
+      "rollback": "Restore in-memory CommandTracker path and revert additive command persistence migration."
+    },
+    {
+      "id": "DEFECT-E2",
+      "severity": "MEDIUM",
+      "location": "server/src/modules/qeeg/qeeg.routes.ts:163-170,338-356",
+      "impact": "When FastAPI rejects Express with 401/403 (QEEG_INTERNAL_TOKEN mismatch) or 400 validation error, proxyJson() returns null and Express silently returns HTTP 200 with ts_dsp_fallback (proven in E_NEG5).",
+      "proposedFix": "Fail closed (502/503) on upstream 401/403 internal auth errors and propagate upstream 400/422 validation errors; restrict ts_dsp_fallback strictly to network/timeout/503 unavailability.",
+      "rollback": "Revert proxyJson() status discrimination in server/src/modules/qeeg/qeeg.routes.ts."
+    },
+    {
+      "id": "DEFECT-F-SWEEP",
+      "severity": "MEDIUM",
+      "location": "node_red/flows.json:1275-1302 (inj-ttl-sweep repeat=5) vs node_red/settings.js:75,180",
+      "impact": "inj-ttl-sweep hardcodes a static 5s repeat interval and ignores NODERED_TTL_SWEEP_MS / global.ttlSweepMs; under 6000ms TTL + 2000ms sweep config, eviction took 7764-9991ms (>8000ms bound).",
+      "proposedFix": "Replace static 5s inject cadence with a dynamic interval or sub-second tick gated by global.get('ttlSweepMs').",
+      "rollback": "Restore repeat: \"5\" on inj-ttl-sweep in node_red/flows.json."
+    },
+    {
+      "id": "DEFECT-F-CLOSE",
+      "severity": "MEDIUM",
+      "location": "node_red/flows.json:35-58,1275-1322 vs server/src/modules/devices/hardware.ws.ts:620-641",
+      "impact": "Node-RED /ws/hardware lacks a WS-close disconnect hook, leaving closed sessions active until TTL sweep (6-11s, POST /device/command returns 200 forwarded=true) and causing in-flight commands to hit COMMAND_TIMEOUT instead of immediate DEVICE_DISCONNECTED.",
+      "proposedFix": "Add WS-close session eviction and immediate OFFLINE heartbeat notification on socket close in Node-RED gateway.",
+      "rollback": "Remove WS-close hook wiring from node_red/flows.json."
+    },
+    {
+      "id": "DEFECT-D1",
+      "severity": "MEDIUM",
+      "location": "node_red/flows.json:821-824 (sw-gateway-route) & node_red/flows.json:288-337 (fn-eval-alerts) & server/src/modules/devices/devices.service.ts:284-325 (createDebouncedAlert)",
+      "impact": "sw-gateway-route concurrently fans a single telemetry frame to POST /api/devices/ingest/telemetry and fn-fanout-alerts -> fn-eval-alerts -> POST /api/devices/ingest/alert. Both paths invoke non-atomic createDebouncedAlert() (unlocked findFirst() followed by create()), intermittently inserting 2 STROKE_ALERT rows from 1 telemetry frame (reproduced in task-90; 1 row in sequential task-104).",
+      "proposedFix": "Serialize createDebouncedAlert() per (deviceId, code) with a PostgreSQL transaction advisory lock (pg_advisory_xact_lock) or active-alert uniqueness guard, and eliminate redundant Node-RED fn-eval-alerts alert creation when /ingest/telemetry evaluates the same thresholds.",
+      "rollback": "Revert transaction locking in createDebouncedAlert() (server/src/modules/devices/devices.service.ts) and restore fn-eval-alerts wiring in node_red/flows.json."
+    },
+    {
+      "id": "DEFECT-CM08",
+      "severity": "LOW",
+      "location": "server/src/modules/devices/devices.schemas.ts:4-20,104-128,151-187 & node_red/settings.js:78 & server/prisma/schema.prisma (HardwareDevice.deviceCode VarChar(40))",
+      "impact": "createDeviceSchema allows /^[A-Za-z0-9_-]{3,40}$/ (no dots, max 40), ingest* schemas cap deviceCode at 40, while gatewayVerifyAuthSchema/ingestHeartbeatSchema/ingestCommandAckSchema and Node-RED allow /^[A-Za-z0-9][A-Za-z0-9._-]{1,63}$/ (dots, max 64; Prisma VarChar(40)).",
+      "proposedFix": "Unify Express schemas, Node-RED deviceCodeRegex, and Prisma column length to one canonical regex and length limit.",
+      "rollback": "Revert regex and length edits in devices.schemas.ts and node_red/settings.js."
+    },
+    {
+      "id": "DEFECT-BIND",
+      "severity": "MEDIUM",
+      "location": "server/src/index.ts:21 & server/src/config/env.ts:27-69",
+      "impact": "Express calls app.listen(env.PORT) with no host argument or HOST env var, binding all network interfaces (0.0.0.0 / ::) by default rather than 127.0.0.1 loopback.",
+      "proposedFix": "Add optional HOST env var defaulting to 127.0.0.1 in server/src/config/env.ts and pass env.HOST to app.listen(env.PORT, env.HOST, ...).",
+      "rollback": "Remove HOST from server/src/config/env.ts and revert app.listen call in server/src/index.ts."
+    },
+    {
+      "id": "DEFECT-STATE-BOOT",
+      "severity": "MEDIUM",
+      "location": "server/src/modules/state-store/state-store.registry.ts:40-41 & json-eeg-dataset.repository.ts:235-314 & json-community.repository.ts:316-339",
+      "impact": "createStateStoreBundle() unconditionally constructs JsonEegDatasetRepository and JsonCommunityRepository even under STATE_STORE_BACKEND=postgres, writing seed JSON snapshots to disk at boot if missing and NODE_ENV !== 'test'.",
+      "proposedFix": "Instantiate JSON repositories only when backend is 'json' or 'shadow_verify'.",
+      "rollback": "Restore eager instantiation in createStateStoreBundle()."
+    },
+    {
+      "id": "OBS-C12",
+      "severity": "INFO",
+      "location": "node_red/flows.json:70 & server/src/modules/devices/hardware.ws.ts:334",
+      "impact": "197B ADS1299 binary frame carries no frame sequence header, so identical retransmitted frames append duplicate 6-sample chunks (12 samples for 2 identical frames).",
+      "proposedFix": "Optional future protocol v2 frame sequence header or duplicate-frame suppression if retransmission occurs.",
+      "rollback": "N/A (no change made)."
+    },
+    {
+      "id": "OBS-SCHEMA",
+      "severity": "INFO",
+      "location": "server/prisma/schema.prisma:844-846,1129-1134 & server/src/modules/devices/devices.service.ts:669,1473 & node_red/flows.json:464",
+      "impact": "NeuralTrainingSample.datasetId and deferred EegDataset back-relations lack foreign-key constraints pending Stage 7/8 orphan backfill; hardware epoch/session flows hardcode clinicalCategory='HARDWARE_BCI'.",
+      "proposedFix": "Enable deferred EegDataset foreign keys after Stage 7/8 backfill verification and pass configurable clinicalCategory where needed.",
+      "rollback": "N/A (no change made)."
+    }
+  ],
+  "notExecuted": [
+    "PHYSICAL HARDWARE HIL",
+    "FIRMWARE COMPILATION",
+    "DOCKER BUILD"
+  ],
+  "regressionAndSecuritySummary": {
+    "typecheckExit": 0,
+    "buildExit": 0,
+    "buildTiming": "vite 790ms",
+    "pyCompileNeurolinkBridgeExit": 0,
+    "vitestDep1": "16/16",
+    "vitestDep2b": "32/32",
+    "vitestDep2c": "30/30",
+    "secretLeaksInLogs": 0,
+    "scannedRuntimeLogsCount": 7
+  },
+  "protectedStateVerification": {
+    "eegDatasetsJson": {
+      "path": "server/storage/state/eeg_datasets.json",
+      "bytes": 4976,
+      "sha256": "f7debc6e7c1f885c9260a2feece545baf085e72867e61f31d9718cd83d81ebaa",
+      "unchanged": true
+    },
+    "communitiesJson": {
+      "path": "server/storage/state/communities.json",
+      "bytes": 4064,
+      "sha256": "681d1865d3d8c8798ff889c8a03b59d106879bb47d98ea1fcd3ca907692f056e",
+      "unchanged": true
+    },
+    "f001GuardIntact": {
+      "file": "server/src/modules/state-store/state-store.config.ts",
+      "lines": "L72-L88",
+      "intact": true
+    },
+    "dep2cBaselineManifestVerified": "17/17"
+  },
+  "cleanupVerification": {
+    "tempDir": "C:\\Users\\kissk\\AppData\\Local\\Temp\\nl_dep2d_runtime",
+    "TEMP_DIR_EXISTS": false,
+    "OPEN_PORTS_COUNT": 0,
+    "portsChecked": [1880, 4000, 8001, 5432, 11880, 14000, 18001, 15432],
+    "leftover_postgres": 0,
+    "leftover_nodered": 0,
+    "leftover_uvicorn": 0,
+    "serverDataDbPostmasterPid": false,
+    "STATE_STORE_BACKEND": "unset"
+  },
+  "gitMutations": {
+    "commit": false,
+    "push": false,
+    "stagedFiles": 0
+  }
+}

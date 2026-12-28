@@ -1,0 +1,389 @@
+{
+    "phase":  "5D-DEP-2D.1",
+    "stage":  "Stage B (External Protected Backup + Manifest)",
+    "createdAtUtc":  "20261227T073845Z",
+    "sourceRoot":  "D:\\Antigravity\\Neurolink_V1.1",
+    "backupDirectory":  "D:\\Antigravity\\Neurolink_V1.1_backups_dep2d1_20261227T073845Z",
+    "acl":  {
+                "exitCode":  0,
+                "principal":  "KHANHTRINHKISS\\kissk",
+                "protectedInheritanceDisabled":  true,
+                "sidsGranted":  [
+                                    "*S-1-5-32-544:(OI)(CI)F",
+                                    "*S-1-5-18:(OI)(CI)F",
+                                    "KHANHTRINHKISS\\kissk:(OI)(CI)F"
+                                ]
+            },
+    "secretsExclusion":  {
+                             "serverDotEnvExcluded":  true,
+                             "leakedDotEnvCount":  0,
+                             "envExampleVerifiedZeroRealSecrets":  true
+                         },
+    "gitBaseline":  {
+                        "branch":  "main",
+                        "head":  "9ae97f7bc4b7fb0b759187d41dc72749df7bcb8c",
+                        "diffCachedStat":  "",
+                        "diffCachedEmpty":  true,
+                        "statusShortCount":  126
+                    },
+    "dep2cBaselineCrossCheck":  {
+                                    "manifestPath":  "verification_docs/phase5d/dep2c/PHASE5D_DEP2C_CHANGE_MANIFEST.json",
+                                    "totalFiles":  17,
+                                    "matchedFiles":  17,
+                                    "allMatched":  true,
+                                    "files":  [
+                                                  {
+                                                      "path":  "hardware/firmware/esp32_ads1299_bringup/wifi_ws_link.h",
+                                                      "changeType":  "modified",
+                                                      "expectedSha256":  "4409920bb038ad4ac060bdb460e9eef4d377d05251e397b7b6634c519edd4e7a",
+                                                      "expectedBytes":  29729,
+                                                      "diskSha256":  "4409920bb038ad4ac060bdb460e9eef4d377d05251e397b7b6634c519edd4e7a",
+                                                      "diskBytes":  29729,
+                                                      "matchesManifest":  true
+                                                  },
+                                                  {
+                                                      "path":  "hardware/firmware/esp32_ads1299_bringup/pc_bridge.h",
+                                                      "changeType":  "modified",
+                                                      "expectedSha256":  "c7ba5720255b84a4000cb2952acc7e893886db224c99f1c5026c8e8f7f4d1164",
+                                                      "expectedBytes":  10265,
+                                                      "diskSha256":  "c7ba5720255b84a4000cb2952acc7e893886db224c99f1c5026c8e8f7f4d1164",
+                                                      "diskBytes":  10265,
+                                                      "matchesManifest":  true
+                                                  },
+                                                  {
+                                                      "path":  "hardware/firmware/esp32_ads1299_bringup/esp32_ads1299_bringup.ino",
+                                                      "changeType":  "modified",
+                                                      "expectedSha256":  "393e24c7f7be0b541b203452dded1c69eedbb665afcac8acf443616ed40b5bd0",
+                                                      "expectedBytes":  55250,
+                                                      "diskSha256":  "393e24c7f7be0b541b203452dded1c69eedbb665afcac8acf443616ed40b5bd0",
+                                                      "diskBytes":  55250,
+                                                      "matchesManifest":  true
+                                                  },
+                                                  {
+                                                      "path":  "hardware/src/neurolink_bridge.py",
+                                                      "changeType":  "modified",
+                                                      "expectedSha256":  "d8fadd1142df3092a08e2d122598f489832050aff973760200924da4f0dab9d7",
+                                                      "expectedBytes":  46697,
+                                                      "diskSha256":  "d8fadd1142df3092a08e2d122598f489832050aff973760200924da4f0dab9d7",
+                                                      "diskBytes":  46697,
+                                                      "matchesManifest":  true
+                                                  },
+                                                  {
+                                                      "path":  "node_red/settings.js",
+                                                      "changeType":  "modified",
+                                                      "expectedSha256":  "85e4fb3613f16072edfb7f7dd95098caff48426c9c0275e129889bee6a17a8e0",
+                                                      "expectedBytes":  6430,
+                                                      "diskSha256":  "85e4fb3613f16072edfb7f7dd95098caff48426c9c0275e129889bee6a17a8e0",
+                                                      "diskBytes":  6430,
+                                                      "matchesManifest":  true
+                                                  },
+                                                  {
+                                                      "path":  "node_red/flows.json",
+                                                      "changeType":  "modified",
+                                                      "expectedSha256":  "4a9225d64bd836eeef9ca550bf0474374dfde79edd1b2d3423ed7e0e26a5c44d",
+                                                      "expectedBytes":  89149,
+                                                      "diskSha256":  "4a9225d64bd836eeef9ca550bf0474374dfde79edd1b2d3423ed7e0e26a5c44d",
+                                                      "diskBytes":  89149,
+                                                      "matchesManifest":  true
+                                                  },
+                                                  {
+                                                      "path":  "node_red/README.md",
+                                                      "changeType":  "modified",
+                                                      "expectedSha256":  "c6f48ea8635964ab2890a53849d9a3e7ea08e349cb654bd540e9c0c891640f44",
+                                                      "expectedBytes":  8735,
+                                                      "diskSha256":  "c6f48ea8635964ab2890a53849d9a3e7ea08e349cb654bd540e9c0c891640f44",
+                                                      "diskBytes":  8735,
+                                                      "matchesManifest":  true
+                                                  },
+                                                  {
+                                                      "path":  "server/src/modules/devices/hardware.ws.ts",
+                                                      "changeType":  "modified",
+                                                      "expectedSha256":  "09f2c34c3906a0dae0609089b104cc853bdbd538c5ce50e508767cd936896607",
+                                                      "expectedBytes":  31614,
+                                                      "diskSha256":  "09f2c34c3906a0dae0609089b104cc853bdbd538c5ce50e508767cd936896607",
+                                                      "diskBytes":  31614,
+                                                      "matchesManifest":  true
+                                                  },
+                                                  {
+                                                      "path":  "server/src/modules/devices/devices.service.ts",
+                                                      "changeType":  "modified",
+                                                      "expectedSha256":  "bc7af66cb7a44a84d48f7e36db13647f1c756fc722e3f83c864fcfeff3d63da1",
+                                                      "expectedBytes":  50118,
+                                                      "diskSha256":  "bc7af66cb7a44a84d48f7e36db13647f1c756fc722e3f83c864fcfeff3d63da1",
+                                                      "diskBytes":  50118,
+                                                      "matchesManifest":  true
+                                                  },
+                                                  {
+                                                      "path":  "server/src/modules/devices/devices.routes.ts",
+                                                      "changeType":  "modified",
+                                                      "expectedSha256":  "c89bfb84a62dcb12acfe6f77f28c71757369c466ca2ffafbe8fb9de8238cf686",
+                                                      "expectedBytes":  8871,
+                                                      "diskSha256":  "c89bfb84a62dcb12acfe6f77f28c71757369c466ca2ffafbe8fb9de8238cf686",
+                                                      "diskBytes":  8871,
+                                                      "matchesManifest":  true
+                                                  },
+                                                  {
+                                                      "path":  "server/src/modules/devices/devices.schemas.ts",
+                                                      "changeType":  "modified",
+                                                      "expectedSha256":  "2bc83ede8220a8dc5a2ea5285327cabe37cdab5a5d291bd9e0f19a76f3cc01aa",
+                                                      "expectedBytes":  9217,
+                                                      "diskSha256":  "2bc83ede8220a8dc5a2ea5285327cabe37cdab5a5d291bd9e0f19a76f3cc01aa",
+                                                      "diskBytes":  9217,
+                                                      "matchesManifest":  true
+                                                  },
+                                                  {
+                                                      "path":  "server/src/config/env.ts",
+                                                      "changeType":  "modified",
+                                                      "expectedSha256":  "4207fe6fdd1ce84660c53918f420678ae40d26bfb8c7e491d353e28e41061812",
+                                                      "expectedBytes":  5379,
+                                                      "diskSha256":  "4207fe6fdd1ce84660c53918f420678ae40d26bfb8c7e491d353e28e41061812",
+                                                      "diskBytes":  5379,
+                                                      "matchesManifest":  true
+                                                  },
+                                                  {
+                                                      "path":  "server/tests/dep1_security.unit.test.ts",
+                                                      "changeType":  "modified",
+                                                      "expectedSha256":  "68fdb08261d3ef0e2f9c623b8bc5049b704529516a1347906d637a7959fbb8ae",
+                                                      "expectedBytes":  27902,
+                                                      "diskSha256":  "68fdb08261d3ef0e2f9c623b8bc5049b704529516a1347906d637a7959fbb8ae",
+                                                      "diskBytes":  27902,
+                                                      "matchesManifest":  true
+                                                  },
+                                                  {
+                                                      "path":  "server/tests/dep2b_nodered_reliability.unit.test.ts",
+                                                      "changeType":  "modified",
+                                                      "expectedSha256":  "e04193199aec4928932d522c901af7e8e94e12d08796994e1bf93247400a0c5e",
+                                                      "expectedBytes":  48986,
+                                                      "diskSha256":  "e04193199aec4928932d522c901af7e8e94e12d08796994e1bf93247400a0c5e",
+                                                      "diskBytes":  48986,
+                                                      "matchesManifest":  true
+                                                  },
+                                                  {
+                                                      "path":  "server/src/modules/devices/device-protocol.ts",
+                                                      "changeType":  "created",
+                                                      "expectedSha256":  "7605e08e1b956ca85d2243786dc0153a8c3df0a69a05007b1baa612d9b0f0b95",
+                                                      "expectedBytes":  14814,
+                                                      "diskSha256":  "7605e08e1b956ca85d2243786dc0153a8c3df0a69a05007b1baa612d9b0f0b95",
+                                                      "diskBytes":  14814,
+                                                      "matchesManifest":  true
+                                                  },
+                                                  {
+                                                      "path":  "server/vitest.dep2c.config.ts",
+                                                      "changeType":  "created",
+                                                      "expectedSha256":  "cba794e41ca068a8b3e1194737cfbf478841591f3cb00c6b90374cd8bfc1993b",
+                                                      "expectedBytes":  531,
+                                                      "diskSha256":  "cba794e41ca068a8b3e1194737cfbf478841591f3cb00c6b90374cd8bfc1993b",
+                                                      "diskBytes":  531,
+                                                      "matchesManifest":  true
+                                                  },
+                                                  {
+                                                      "path":  "server/tests/dep2c_device_protocol.unit.test.ts",
+                                                      "changeType":  "created",
+                                                      "expectedSha256":  "044c75e1775e266655d554d54070d05ce9d8e96a92b9986246256a6aeebeb0c7",
+                                                      "expectedBytes":  53007,
+                                                      "diskSha256":  "044c75e1775e266655d554d54070d05ce9d8e96a92b9986246256a6aeebeb0c7",
+                                                      "diskBytes":  53007,
+                                                      "matchesManifest":  true
+                                                  }
+                                              ]
+                                },
+    "backedUpCount":  21,
+    "totalTargets":  21,
+    "verifiedMatchCount":  21,
+    "files":  [
+                  {
+                      "relativePath":  "node_red/settings.js",
+                      "sourceBytes":  6430,
+                      "backupBytes":  6430,
+                      "sourceSha256":  "85e4fb3613f16072edfb7f7dd95098caff48426c9c0275e129889bee6a17a8e0",
+                      "backupSha256":  "85e4fb3613f16072edfb7f7dd95098caff48426c9c0275e129889bee6a17a8e0",
+                      "verifiedMatch":  true
+                  },
+                  {
+                      "relativePath":  "node_red/flows.json",
+                      "sourceBytes":  89149,
+                      "backupBytes":  89149,
+                      "sourceSha256":  "4a9225d64bd836eeef9ca550bf0474374dfde79edd1b2d3423ed7e0e26a5c44d",
+                      "backupSha256":  "4a9225d64bd836eeef9ca550bf0474374dfde79edd1b2d3423ed7e0e26a5c44d",
+                      "verifiedMatch":  true
+                  },
+                  {
+                      "relativePath":  "node_red/README.md",
+                      "sourceBytes":  8735,
+                      "backupBytes":  8735,
+                      "sourceSha256":  "c6f48ea8635964ab2890a53849d9a3e7ea08e349cb654bd540e9c0c891640f44",
+                      "backupSha256":  "c6f48ea8635964ab2890a53849d9a3e7ea08e349cb654bd540e9c0c891640f44",
+                      "verifiedMatch":  true
+                  },
+                  {
+                      "relativePath":  "server/src/lib/prisma.ts",
+                      "sourceBytes":  210,
+                      "backupBytes":  210,
+                      "sourceSha256":  "ed6b66ec43a003c07eb67bb765e79dc67dbd4a11d00b155b96a0e3f2679512b3",
+                      "backupSha256":  "ed6b66ec43a003c07eb67bb765e79dc67dbd4a11d00b155b96a0e3f2679512b3",
+                      "verifiedMatch":  true
+                  },
+                  {
+                      "relativePath":  "server/src/app.ts",
+                      "sourceBytes":  7447,
+                      "backupBytes":  7447,
+                      "sourceSha256":  "171d70dd7919c0ec909f877ce9c5eb5602009731100444806d784b4264fd18e1",
+                      "backupSha256":  "171d70dd7919c0ec909f877ce9c5eb5602009731100444806d784b4264fd18e1",
+                      "verifiedMatch":  true
+                  },
+                  {
+                      "relativePath":  "server/src/index.ts",
+                      "sourceBytes":  1843,
+                      "backupBytes":  1843,
+                      "sourceSha256":  "8d641868afb290e730357a663b425674c4e3759889a92f323732ff5fc592cbdd",
+                      "backupSha256":  "8d641868afb290e730357a663b425674c4e3759889a92f323732ff5fc592cbdd",
+                      "verifiedMatch":  true
+                  },
+                  {
+                      "relativePath":  "server/src/middleware/errorHandler.ts",
+                      "sourceBytes":  2171,
+                      "backupBytes":  2171,
+                      "sourceSha256":  "dfe17430cb006e32805a2d78f3f1322d526a56b40bb7e4beb96384af55d5e460",
+                      "backupSha256":  "dfe17430cb006e32805a2d78f3f1322d526a56b40bb7e4beb96384af55d5e460",
+                      "verifiedMatch":  true
+                  },
+                  {
+                      "relativePath":  "server/src/config/env.ts",
+                      "sourceBytes":  5379,
+                      "backupBytes":  5379,
+                      "sourceSha256":  "4207fe6fdd1ce84660c53918f420678ae40d26bfb8c7e491d353e28e41061812",
+                      "backupSha256":  "4207fe6fdd1ce84660c53918f420678ae40d26bfb8c7e491d353e28e41061812",
+                      "verifiedMatch":  true
+                  },
+                  {
+                      "relativePath":  "server/.env.example",
+                      "sourceBytes":  1390,
+                      "backupBytes":  1390,
+                      "sourceSha256":  "9aed067d4d0f9439060e0a4e64ed4ca37c6e98bd2a2c15d4b8c755a0b2a36bc7",
+                      "backupSha256":  "9aed067d4d0f9439060e0a4e64ed4ca37c6e98bd2a2c15d4b8c755a0b2a36bc7",
+                      "verifiedMatch":  true
+                  },
+                  {
+                      "relativePath":  "server/src/modules/devices/device-protocol.ts",
+                      "sourceBytes":  14814,
+                      "backupBytes":  14814,
+                      "sourceSha256":  "7605e08e1b956ca85d2243786dc0153a8c3df0a69a05007b1baa612d9b0f0b95",
+                      "backupSha256":  "7605e08e1b956ca85d2243786dc0153a8c3df0a69a05007b1baa612d9b0f0b95",
+                      "verifiedMatch":  true
+                  },
+                  {
+                      "relativePath":  "server/src/modules/devices/hardware.ws.ts",
+                      "sourceBytes":  31614,
+                      "backupBytes":  31614,
+                      "sourceSha256":  "09f2c34c3906a0dae0609089b104cc853bdbd538c5ce50e508767cd936896607",
+                      "backupSha256":  "09f2c34c3906a0dae0609089b104cc853bdbd538c5ce50e508767cd936896607",
+                      "verifiedMatch":  true
+                  },
+                  {
+                      "relativePath":  "server/src/modules/devices/devices.service.ts",
+                      "sourceBytes":  50118,
+                      "backupBytes":  50118,
+                      "sourceSha256":  "bc7af66cb7a44a84d48f7e36db13647f1c756fc722e3f83c864fcfeff3d63da1",
+                      "backupSha256":  "bc7af66cb7a44a84d48f7e36db13647f1c756fc722e3f83c864fcfeff3d63da1",
+                      "verifiedMatch":  true
+                  },
+                  {
+                      "relativePath":  "server/src/modules/devices/devices.routes.ts",
+                      "sourceBytes":  8871,
+                      "backupBytes":  8871,
+                      "sourceSha256":  "c89bfb84a62dcb12acfe6f77f28c71757369c466ca2ffafbe8fb9de8238cf686",
+                      "backupSha256":  "c89bfb84a62dcb12acfe6f77f28c71757369c466ca2ffafbe8fb9de8238cf686",
+                      "verifiedMatch":  true
+                  },
+                  {
+                      "relativePath":  "server/src/modules/devices/devices.schemas.ts",
+                      "sourceBytes":  9217,
+                      "backupBytes":  9217,
+                      "sourceSha256":  "2bc83ede8220a8dc5a2ea5285327cabe37cdab5a5d291bd9e0f19a76f3cc01aa",
+                      "backupSha256":  "2bc83ede8220a8dc5a2ea5285327cabe37cdab5a5d291bd9e0f19a76f3cc01aa",
+                      "verifiedMatch":  true
+                  },
+                  {
+                      "relativePath":  "server/src/modules/qeeg/qeeg.routes.ts",
+                      "sourceBytes":  13817,
+                      "backupBytes":  13817,
+                      "sourceSha256":  "5e45a1ed28e54cc42c9129b3319047c5f1541223576da0719a2cc25dcc891fc7",
+                      "backupSha256":  "5e45a1ed28e54cc42c9129b3319047c5f1541223576da0719a2cc25dcc891fc7",
+                      "verifiedMatch":  true
+                  },
+                  {
+                      "relativePath":  "server/src/modules/state-store/state-store.registry.ts",
+                      "sourceBytes":  3572,
+                      "backupBytes":  3572,
+                      "sourceSha256":  "23715ca0819ccf990c2f1fd79ff0ebb7d14cb04e6bb126ce1932172cab982322",
+                      "backupSha256":  "23715ca0819ccf990c2f1fd79ff0ebb7d14cb04e6bb126ce1932172cab982322",
+                      "verifiedMatch":  true
+                  },
+                  {
+                      "relativePath":  "hardware/src/neurolink_bridge.py",
+                      "sourceBytes":  46697,
+                      "backupBytes":  46697,
+                      "sourceSha256":  "d8fadd1142df3092a08e2d122598f489832050aff973760200924da4f0dab9d7",
+                      "backupSha256":  "d8fadd1142df3092a08e2d122598f489832050aff973760200924da4f0dab9d7",
+                      "verifiedMatch":  true
+                  },
+                  {
+                      "relativePath":  "hardware/firmware/esp32_ads1299_bringup/wifi_ws_link.h",
+                      "sourceBytes":  29729,
+                      "backupBytes":  29729,
+                      "sourceSha256":  "4409920bb038ad4ac060bdb460e9eef4d377d05251e397b7b6634c519edd4e7a",
+                      "backupSha256":  "4409920bb038ad4ac060bdb460e9eef4d377d05251e397b7b6634c519edd4e7a",
+                      "verifiedMatch":  true
+                  },
+                  {
+                      "relativePath":  "server/tests/dep1_security.unit.test.ts",
+                      "sourceBytes":  27902,
+                      "backupBytes":  27902,
+                      "sourceSha256":  "68fdb08261d3ef0e2f9c623b8bc5049b704529516a1347906d637a7959fbb8ae",
+                      "backupSha256":  "68fdb08261d3ef0e2f9c623b8bc5049b704529516a1347906d637a7959fbb8ae",
+                      "verifiedMatch":  true
+                  },
+                  {
+                      "relativePath":  "server/tests/dep2b_nodered_reliability.unit.test.ts",
+                      "sourceBytes":  48986,
+                      "backupBytes":  48986,
+                      "sourceSha256":  "e04193199aec4928932d522c901af7e8e94e12d08796994e1bf93247400a0c5e",
+                      "backupSha256":  "e04193199aec4928932d522c901af7e8e94e12d08796994e1bf93247400a0c5e",
+                      "verifiedMatch":  true
+                  },
+                  {
+                      "relativePath":  "server/tests/dep2c_device_protocol.unit.test.ts",
+                      "sourceBytes":  53007,
+                      "backupBytes":  53007,
+                      "sourceSha256":  "044c75e1775e266655d554d54070d05ce9d8e96a92b9986246256a6aeebeb0c7",
+                      "backupSha256":  "044c75e1775e266655d554d54070d05ce9d8e96a92b9986246256a6aeebeb0c7",
+                      "verifiedMatch":  true
+                  }
+              ],
+    "protectedUntouchedBaselines":  [
+                                        {
+                                            "relativePath":  "server/src/modules/state-store/state-store.config.ts",
+                                            "bytes":  4502,
+                                            "sha256":  "1e9fe6207d03e119470c9097d73954b8a907d761a3c3bb465bac961a57149019"
+                                        },
+                                        {
+                                            "relativePath":  "server/prisma/schema.prisma",
+                                            "bytes":  51284,
+                                            "sha256":  "552cbce9bea5aa6a0b8d645b9909274e2cb28ced311c280e8cd7e9c5cfd4c40c"
+                                        },
+                                        {
+                                            "relativePath":  "server/storage/state/eeg_datasets.json",
+                                            "bytes":  4976,
+                                            "sha256":  "f7debc6e7c1f885c9260a2feece545baf085e72867e61f31d9718cd83d81ebaa"
+                                        },
+                                        {
+                                            "relativePath":  "server/storage/state/communities.json",
+                                            "bytes":  4064,
+                                            "sha256":  "681d1865d3d8c8798ff889c8a03b59d106879bb47d98ea1fcd3ca907692f056e"
+                                        }
+                                    ],
+    "manifestCopies":  [
+                           "D:\\Antigravity\\Neurolink_V1.1_backups_dep2d1_20261227T073845Z\\backup_manifest.json",
+                           "D:\\Antigravity\\Neurolink_V1.1\\verification_docs\\phase5d\\dep2d1\\PHASE5D_DEP2D1_BACKUP_MANIFEST.json"
+                       ]
+}

@@ -1,0 +1,424 @@
+{
+  "phase": "5D-DEP-2D.1",
+  "generatedAtUtc": "2026-12-27T08:31:00Z",
+  "finalGate": "APPROVED WITH RESTRICTIONS",
+  "finalGateNote": "STOP — Do NOT start DEP-3 automatically. No Git commit/push/merge performed. Awaiting explicit user approval.",
+  "gitBaseline": {
+    "repo": "D:\\Antigravity\\Neurolink_V1.1",
+    "branch": "main",
+    "head": "9ae97f7bc4b7fb0b759187d41dc72749df7bcb8c",
+    "diffCachedEmpty": true
+  },
+  "backupManifestPath": "verification_docs/phase5d/dep2d1/PHASE5D_DEP2D1_BACKUP_MANIFEST.json",
+  "backupDirectory": "D:\\Antigravity\\Neurolink_V1.1_backups_dep2d1_20261227T073845Z",
+  "liveValidationEvidencePath": "C:\\Users\\kissk\\.gemini\\antigravity\\brain\\41533415-5fc8-44c8-b2ca-bd6b9535971e\\scratch\\dep2d1_live_results.json",
+  "summaryCounts": {
+    "backedUpTargets": 21,
+    "modifiedCount": 18,
+    "backedUpUnmodifiedCount": 3,
+    "createdCount": 2,
+    "protectedBaselineCount": 4,
+    "protectedBaselinesUnchanged": true
+  },
+  "modifiedFiles": [
+    {
+      "path": "node_red/settings.js",
+      "changeType": "modified",
+      "backedUp": true,
+      "originalSha256": "85e4fb3613f16072edfb7f7dd95098caff48426c9c0275e129889bee6a17a8e0",
+      "originalBytes": 6430,
+      "finalSha256": "ad68b78ad70b749abcc282c8ce4a37a3c1b0c2a7497d44e1159bb031848e9628",
+      "finalBytes": 6569,
+      "defectsAddressed": ["G1", "F-SWEEP", "CM08"],
+      "reason": "Added per-boot crypto.randomUUID() gatewayBootId exported in functionGlobalContext and aligned deviceCodeRegex (/^[A-Za-z0-9][A-Za-z0-9._-]{1,39}$/) and clamped ttlSweepMs [500..60000]."
+    },
+    {
+      "path": "node_red/flows.json",
+      "changeType": "modified",
+      "backedUp": true,
+      "originalSha256": "4a9225d64bd836eeef9ca550bf0474374dfde79edd1b2d3423ed7e0e26a5c44d",
+      "originalBytes": 89149,
+      "finalSha256": "d7284f8bcacbb3db5768050b19e24e412d09636c66ec4d25bd1cc8dc092e544d",
+      "finalBytes": 102186,
+      "defectsAddressed": ["G1", "E2", "F-SWEEP", "F-CLOSE", "CM08"],
+      "reason": "Attached gatewayBootId across auth/heartbeat/ack/status; replaced static repeat='5' on inj-ttl-sweep with once-boot fn-ttl-scheduler; added status-ws-gateway -> fn-ws-status + disconnect WS_CLOSED eviction; enforced provenance validation in fn-wrap-epoch; unified 2..40 uppercase deviceCode normalization."
+    },
+    {
+      "path": "node_red/README.md",
+      "changeType": "modified",
+      "backedUp": true,
+      "originalSha256": "c6f48ea8635964ab2890a53849d9a3e7ea08e349cb654bd540e9c0c891640f44",
+      "originalBytes": 8735,
+      "finalSha256": "2a70ff196903b47e798ee216fa7e162e90f4267b76276e4c27f50155ada3e522",
+      "finalBytes": 10611,
+      "defectsAddressed": ["G1", "E2", "F-SWEEP", "F-CLOSE", "CM08"],
+      "reason": "Documented gatewayBootId correlation, dynamic fn-ttl-scheduler, dual-layer WS_CLOSED disconnect, qEEG provenance checks, and unified VarChar(40) deviceCode regex."
+    },
+    {
+      "path": "server/src/lib/prisma.ts",
+      "changeType": "modified",
+      "backedUp": true,
+      "originalSha256": "ed6b66ec43a003c07eb67bb765e79dc67dbd4a11d00b155b96a0e3f2679512b3",
+      "originalBytes": 210,
+      "finalSha256": "a8949dfbbbe7c10b4eb79a73d74c1201618d6a56ccfb0bdb852313169f8174ca",
+      "finalBytes": 7965,
+      "defectsAddressed": ["H7"],
+      "reason": "Added isPrismaConnectionError, bounded probeDatabaseReady, single-flight ensureDbRecovery ($disconnect/$connect/SELECT 1 with backoff), getDbRecoveryStatus, and clean shutdownPrisma."
+    },
+    {
+      "path": "server/src/app.ts",
+      "changeType": "modified",
+      "backedUp": true,
+      "originalSha256": "171d70dd7919c0ec909f877ce9c5eb5602009731100444806d784b4264fd18e1",
+      "originalBytes": 7447,
+      "finalSha256": "3c8b954c59193f80f1bb4c467e1a3d6506efaa0badce4bc4d126996a8390907e",
+      "finalBytes": 8427,
+      "defectsAddressed": ["H7"],
+      "reason": "Added /api/health/live (200 liveness) and DB-probed /api/health/ready & /api/health (200 ok / 503 degraded DB_UNAVAILABLE with recovery telemetry)."
+    },
+    {
+      "path": "server/src/index.ts",
+      "changeType": "modified",
+      "backedUp": true,
+      "originalSha256": "8d641868afb290e730357a663b425674c4e3759889a92f323732ff5fc592cbdd",
+      "originalBytes": 1843,
+      "finalSha256": "6b68cda3c8471d09905248e8cd27c65e476b29b7ccd92599b4f881cf562e5962",
+      "finalBytes": 3908,
+      "defectsAddressed": ["BIND", "G2", "H7"],
+      "reason": "Bound app.listen(env.PORT, env.HOST); invoked reconcileDevicesOnStartup() with H7 DB-unavailable deferred recovery; wired graceful shutdownPrisma() and commandTracker.dispose()."
+    },
+    {
+      "path": "server/src/middleware/errorHandler.ts",
+      "changeType": "modified",
+      "backedUp": true,
+      "originalSha256": "dfe17430cb006e32805a2d78f3f1322d526a56b40bb7e4beb96384af55d5e460",
+      "originalBytes": 2171,
+      "finalSha256": "7d10fbb2e9c4d68d027a22efd0a0422d6be01cccf25dd3b0e0bb2082b9b4203b",
+      "finalBytes": 2607,
+      "defectsAddressed": ["H7"],
+      "reason": "Mapped Prisma connection errors via isPrismaConnectionError to HTTP 503 DATABASE_UNAVAILABLE and triggered background ensureDbRecovery()."
+    },
+    {
+      "path": "server/src/config/env.ts",
+      "changeType": "modified",
+      "backedUp": true,
+      "originalSha256": "4207fe6fdd1ce84660c53918f420678ae40d26bfb8c7e491d353e28e41061812",
+      "originalBytes": 5379,
+      "finalSha256": "bf2b958f961954f9a3c3012b46c81fc0a659ff11735701e2c96e96496c1d0968",
+      "finalBytes": 5506,
+      "defectsAddressed": ["BIND", "E2"],
+      "reason": "Added HOST defaulting to '127.0.0.1' and changed QEEG_ALLOW_TS_FALLBACK default from 'true' to 'false' (explicit opt-in)."
+    },
+    {
+      "path": "server/.env.example",
+      "changeType": "modified",
+      "backedUp": true,
+      "originalSha256": "9aed067d4d0f9439060e0a4e64ed4ca37c6e98bd2a2c15d4b8c755a0b2a36bc7",
+      "originalBytes": 1390,
+      "finalSha256": "0eb0c33e48275ded263c969257ece7cd427d1d6c569a8c95987fb451bb436f90",
+      "finalBytes": 1436,
+      "defectsAddressed": ["BIND", "E2"],
+      "reason": "Documented HOST=127.0.0.1 and QEEG_ALLOW_TS_FALLBACK=false safe defaults (zero real secrets)."
+    },
+    {
+      "path": "server/src/modules/devices/device-protocol.ts",
+      "changeType": "modified",
+      "backedUp": true,
+      "originalSha256": "7605e08e1b956ca85d2243786dc0153a8c3df0a69a05007b1baa612d9b0f0b95",
+      "originalBytes": 14814,
+      "finalSha256": "3d60309402cc26d6b756e11fdd6c61aceead02ca6c404f86e739f30fd6564b9f",
+      "finalBytes": 19748,
+      "defectsAddressed": ["G1", "G2", "CM08"],
+      "reason": "Added EXPRESS_BOOT_TAG, isFromPreviousBoot() -> UNKNOWN_OR_LOST_AFTER_RESTART, GatewayEpochTracker (boot-rank + sessionSeq monotonic check), and unified DEVICE_CODE_REGEX + normalizeDeviceCode()."
+    },
+    {
+      "path": "server/src/modules/devices/hardware.ws.ts",
+      "changeType": "modified",
+      "backedUp": true,
+      "originalSha256": "09f2c34c3906a0dae0609089b104cc853bdbd538c5ce50e508767cd936896607",
+      "originalBytes": 31614,
+      "finalSha256": "70bdec59bd42698b6b126211afe5f1b265cda7c54e6f215b79b334e739e0213c",
+      "finalBytes": 31880,
+      "defectsAddressed": ["CM08"],
+      "reason": "Applied normalizeDeviceCode() across WS upgrade header/query verification, active session map keys, frame identity matching, and command dispatch."
+    },
+    {
+      "path": "server/src/modules/devices/devices.service.ts",
+      "changeType": "modified",
+      "backedUp": true,
+      "originalSha256": "bc7af66cb7a44a84d48f7e36db13647f1c756fc722e3f83c864fcfeff3d63da1",
+      "originalBytes": 50118,
+      "finalSha256": "b277920c8fb5b9bf1afed065f0cda56b0a252fabb37aac0328de0703458e1406",
+      "finalBytes": 55282,
+      "defectsAddressed": ["G1", "G2", "D1", "E2", "F-CLOSE", "CM08"],
+      "reason": "Added createDebouncedAlert() in-process mutex + pg_advisory_xact_lock transaction serialization; reconcileDevicesOnStartup(); gatewayEpochTracker integration; WS_CLOSED -> DEVICE_DISCONNECTED handling; ingestEpoch provenance=ERROR 422 guard and provenance/degraded persistence; normalized deviceCode lookups."
+    },
+    {
+      "path": "server/src/modules/devices/devices.schemas.ts",
+      "changeType": "modified",
+      "backedUp": true,
+      "originalSha256": "2bc83ede8220a8dc5a2ea5285327cabe37cdab5a5d291bd9e0f19a76f3cc01aa",
+      "originalBytes": 9217,
+      "finalSha256": "107dd7e46726f16424c926e1b5cbdcd50feabf7ffa1f5ce0d5590f03128c3a08",
+      "finalBytes": 9430,
+      "defectsAddressed": ["G1", "E2", "F-CLOSE", "CM08"],
+      "reason": "Unified deviceCodeSchema on DEVICE_CODE_REGEX (2..40 chars); added gatewayBootId, disconnectReason, and provenance/degraded/engineSource/fallbackReason fields."
+    },
+    {
+      "path": "server/src/modules/qeeg/qeeg.routes.ts",
+      "changeType": "modified",
+      "backedUp": true,
+      "originalSha256": "5e45a1ed28e54cc42c9129b3319047c5f1541223576da0719a2cc25dcc891fc7",
+      "originalBytes": 13817,
+      "finalSha256": "7fd9f155a291d2ba2eae9d7845affca57fcafdafcac5eae5474d22d974136a56",
+      "finalBytes": 25863,
+      "defectsAddressed": ["E2"],
+      "reason": "Refactored proxyJson/proxyBinary to discriminate AUTH_ERROR (fail-closed 502 QEEG_UPSTREAM_AUTH_FAILED), CLIENT_ERROR (4xx propagation), and NETWORK_OR_TIMEOUT/UPSTREAM_ERROR/CIRCUIT_OPEN (503/504 ERROR or opt-in TS_DSP_FALLBACK with X-Qeeg-Provenance and X-Qeeg-Degraded headers)."
+    },
+    {
+      "path": "server/src/modules/state-store/state-store.registry.ts",
+      "changeType": "modified",
+      "backedUp": true,
+      "originalSha256": "23715ca0819ccf990c2f1fd79ff0ebb7d14cb04e6bb126ce1932172cab982322",
+      "originalBytes": 3572,
+      "finalSha256": "f6f36aeaa6c6a957fcdbc2a93c1313e858a89c6f3085c1d7557ddeee09b986bb",
+      "finalBytes": 4235,
+      "defectsAddressed": ["STATE-BOOT"],
+      "reason": "Restricted JsonEegDatasetRepository and JsonCommunityRepository construction strictly to json and shadow_verify modes (zero JSON repo instantiation in postgres mode)."
+    },
+    {
+      "path": "hardware/src/neurolink_bridge.py",
+      "changeType": "modified",
+      "backedUp": true,
+      "originalSha256": "d8fadd1142df3092a08e2d122598f489832050aff973760200924da4f0dab9d7",
+      "originalBytes": 46697,
+      "finalSha256": "e4aa3c158b857430f93167e1d09b0925a0c88ba0e4db9926ce2b3034dbed7faa",
+      "finalBytes": 47979,
+      "defectsAddressed": ["F-CLOSE", "CM08"],
+      "reason": "Added send_disconnect_notice() on WS close and aligned validate_device_credentials() uppercase deviceCode normalization with 2..40 regex."
+    },
+    {
+      "path": "hardware/firmware/esp32_ads1299_bringup/wifi_ws_link.h",
+      "changeType": "modified",
+      "backedUp": true,
+      "originalSha256": "4409920bb038ad4ac060bdb460e9eef4d377d05251e397b7b6634c519edd4e7a",
+      "originalBytes": 29729,
+      "finalSha256": "d85257944ec3b3587a14275b0c8e47dd5fda31dc00485f50e220307d379144bb",
+      "finalBytes": 30213,
+      "defectsAddressed": ["F-CLOSE", "CM08"],
+      "reason": "Added sendDisconnectNotice() before disconnect/stop and normalized deviceCode to uppercase (2..40 chars) in NVS & WS frames."
+    },
+    {
+      "path": "server/tests/dep1_security.unit.test.ts",
+      "changeType": "modified",
+      "backedUp": true,
+      "originalSha256": "68fdb08261d3ef0e2f9c623b8bc5049b704529516a1347906d637a7959fbb8ae",
+      "originalBytes": 27902,
+      "finalSha256": "6d6fcad611d0ca949c72a65da5d5e3d0c5abe5e1feb2ec10f7a440feba933907",
+      "finalBytes": 28317,
+      "defectsAddressed": ["E2"],
+      "reason": "Updated L717-L761 test to explicitly pass QEEG_ALLOW_TS_FALLBACK='true' (now defaulting to 'false') and assert fail-closed 502 QEEG_UPSTREAM_AUTH_FAILED on upstream 401 while keeping header-forwarding and 503/network fallback checks intact."
+    }
+  ],
+  "backedUpUnmodifiedFiles": [
+    {
+      "path": "server/src/modules/devices/devices.routes.ts",
+      "changeType": "unmodified",
+      "backedUp": true,
+      "originalSha256": "c89bfb84a62dcb12acfe6f77f28c71757369c466ca2ffafbe8fb9de8238cf686",
+      "originalBytes": 8871,
+      "finalSha256": "c89bfb84a62dcb12acfe6f77f28c71757369c466ca2ffafbe8fb9de8238cf686",
+      "finalBytes": 8871,
+      "note": "Backed up in Stage B and verified unmodified on disk."
+    },
+    {
+      "path": "server/tests/dep2b_nodered_reliability.unit.test.ts",
+      "changeType": "unmodified",
+      "backedUp": true,
+      "originalSha256": "e04193199aec4928932d522c901af7e8e94e12d08796994e1bf93247400a0c5e",
+      "originalBytes": 48986,
+      "finalSha256": "e04193199aec4928932d522c901af7e8e94e12d08796994e1bf93247400a0c5e",
+      "finalBytes": 48986,
+      "note": "Backed up and verified unmodified; vitest.dep2b passed 32/32."
+    },
+    {
+      "path": "server/tests/dep2c_device_protocol.unit.test.ts",
+      "changeType": "unmodified",
+      "backedUp": true,
+      "originalSha256": "044c75e1775e266655d554d54070d05ce9d8e96a92b9986246256a6aeebeb0c7",
+      "originalBytes": 53007,
+      "finalSha256": "044c75e1775e266655d554d54070d05ce9d8e96a92b9986246256a6aeebeb0c7",
+      "finalBytes": 53007,
+      "note": "Backed up and verified unmodified; vitest.dep2c passed 30/30."
+    }
+  ],
+  "createdFiles": [
+    {
+      "path": "server/vitest.dep2d1.config.ts",
+      "changeType": "created",
+      "originalSha256": null,
+      "originalBytes": null,
+      "finalSha256": "ec1e809114ef8b2f04131e50fa6ab33f1a245a47b0ed77a7a991156011c9d0f0",
+      "finalBytes": 530,
+      "reason": "Standalone no-PostgreSQL Vitest configuration for Phase 5D-DEP-2D.1 remediation unit suite."
+    },
+    {
+      "path": "server/tests/dep2d1_remediation.unit.test.ts",
+      "changeType": "created",
+      "originalSha256": null,
+      "originalBytes": null,
+      "finalSha256": "18e89c3a96ae56c170df78aca0715e9efa199b35dec2014805f1bf0f4076bf79",
+      "finalBytes": 50965,
+      "reason": "20-test unit & contract suite covering all 10 DEP-2D.1 remediations (G1, H7, G2, D1, E2, F-SWEEP, F-CLOSE, STATE-BOOT, BIND, CM08)."
+    }
+  ],
+  "protectedUntouchedBaselines": [
+    {
+      "path": "server/src/modules/state-store/state-store.config.ts",
+      "expectedSha256": "1e9fe6207d03e119470c9097d73954b8a907d761a3c3bb465bac961a57149019",
+      "expectedBytes": 4502,
+      "diskSha256": "1e9fe6207d03e119470c9097d73954b8a907d761a3c3bb465bac961a57149019",
+      "diskBytes": 4502,
+      "unchanged": true,
+      "note": "F-001 PostgreSQL opt-in and production guard intact at L72-L88."
+    },
+    {
+      "path": "server/prisma/schema.prisma",
+      "expectedSha256": "552cbce9bea5aa6a0b8d645b9909274e2cb28ced311c280e8cd7e9c5cfd4c40c",
+      "expectedBytes": 51284,
+      "diskSha256": "552cbce9bea5aa6a0b8d645b9909274e2cb28ced311c280e8cd7e9c5cfd4c40c",
+      "diskBytes": 51284,
+      "unchanged": true,
+      "note": "Zero Prisma schema edits or migrations."
+    },
+    {
+      "path": "server/storage/state/eeg_datasets.json",
+      "expectedSha256": "f7debc6e7c1f885c9260a2feece545baf085e72867e61f31d9718cd83d81ebaa",
+      "expectedBytes": 4976,
+      "diskSha256": "f7debc6e7c1f885c9260a2feece545baf085e72867e61f31d9718cd83d81ebaa",
+      "diskBytes": 4976,
+      "unchanged": true
+    },
+    {
+      "path": "server/storage/state/communities.json",
+      "expectedSha256": "681d1865d3d8c8798ff889c8a03b59d106879bb47d98ea1fcd3ca907692f056e",
+      "expectedBytes": 4064,
+      "diskSha256": "681d1865d3d8c8798ff889c8a03b59d106879bb47d98ea1fcd3ca907692f056e",
+      "diskBytes": 4064,
+      "unchanged": true
+    }
+  ],
+  "testUpdatesTransparent": [
+    {
+      "file": "server/tests/dep1_security.unit.test.ts",
+      "lines": "L717-L761 (specifically L719 and L740-L754 old vs new)",
+      "oldBehavior": "L719 omitted QEEG_ALLOW_TS_FALLBACK (relying on old 'true' default) and L740-L754 asserted HTTP 200 ts_dsp_fallback on upstream FastAPI 401.",
+      "newBehavior": "L719-L720 explicitly sets QEEG_ALLOW_TS_FALLBACK: 'true' (default is now 'false' in env.ts#L49) and L742-L761 asserts fail-closed HTTP 502 QEEG_UPSTREAM_AUTH_FAILED (provenance: 'ERROR', degraded: true, engineSource: 'none') on 401, while keeping header forwarding and 503/network fallback checks intact."
+    }
+  ],
+  "docsCreated": [
+    {
+      "index": 1,
+      "path": "verification_docs/phase5d/dep2d1/PHASE5D_DEP2D1_STAGE_A_ROOT_CAUSE_REASSESSMENT.md",
+      "status": "created"
+    },
+    {
+      "index": 2,
+      "path": "verification_docs/phase5d/dep2d1/PHASE5D_DEP2D1_BACKUP_MANIFEST.json",
+      "status": "created"
+    },
+    {
+      "index": 3,
+      "path": "verification_docs/phase5d/dep2d1/PHASE5D_DEP2D1_SESSION_EPOCH_REPORT.md",
+      "status": "created"
+    },
+    {
+      "index": 4,
+      "path": "verification_docs/phase5d/dep2d1/PHASE5D_DEP2D1_POSTGRES_RECOVERY_REPORT.md",
+      "status": "created"
+    },
+    {
+      "index": 5,
+      "path": "verification_docs/phase5d/dep2d1/PHASE5D_DEP2D1_COMMAND_RECOVERY_REPORT.md",
+      "status": "created"
+    },
+    {
+      "index": 6,
+      "path": "verification_docs/phase5d/dep2d1/PHASE5D_DEP2D1_ALERT_ATOMICITY_REPORT.md",
+      "status": "created"
+    },
+    {
+      "index": 7,
+      "path": "verification_docs/phase5d/dep2d1/PHASE5D_DEP2D1_QEEG_PROVENANCE_REPORT.md",
+      "status": "created"
+    },
+    {
+      "index": 8,
+      "path": "verification_docs/phase5d/dep2d1/PHASE5D_DEP2D1_TTL_COMMAND_LIFECYCLE_REPORT.md",
+      "status": "created"
+    },
+    {
+      "index": 9,
+      "path": "verification_docs/phase5d/dep2d1/PHASE5D_DEP2D1_CONFIGURATION_CONTRACT_REPORT.md",
+      "status": "created"
+    },
+    {
+      "index": 10,
+      "path": "verification_docs/phase5d/dep2d1/PHASE5D_DEP2D1_REGRESSION_REPORT.md",
+      "status": "created"
+    },
+    {
+      "index": 11,
+      "path": "verification_docs/phase5d/dep2d1/PHASE5D_DEP2D1_FINAL_ADVERSARIAL_REVIEW.md",
+      "status": "pending Wave 5"
+    },
+    {
+      "index": 12,
+      "path": "verification_docs/phase5d/dep2d1/PHASE5D_DEP2D1_CHANGE_MANIFEST.json",
+      "status": "created"
+    },
+    {
+      "index": 13,
+      "path": "verification_docs/phase5d/dep2d1/PHASE5D_DEP2D1_FINAL_GATE.md",
+      "status": "created"
+    }
+  ],
+  "verificationSummary": {
+    "typecheck": { "status": "PASS", "exitCode": 0 },
+    "build": { "status": "PASS", "exitCode": 0 },
+    "pyCompile": { "status": "PASS", "exitCode": 0 },
+    "pytestBridge": {
+      "status": "PASS",
+      "passed": 24,
+      "total": 24,
+      "condition": "Requires NODERED_INGEST_SECRET set in env (returns 22/24 if unset due to DEP-1 fail-closed 401 guard in post_eeg_epoch)"
+    },
+    "vitestDep1": { "status": "PASS", "passed": 16, "total": 16 },
+    "vitestDep2b": { "status": "PASS", "passed": 32, "total": 32 },
+    "vitestDep2c": { "status": "PASS", "passed": 30, "total": 30 },
+    "vitestDep2d1": { "status": "PASS", "passed": 20, "total": 20 },
+    "liveRuntimeMatrix": {
+      "status": "PASS",
+      "passedKeys": ["BIND", "CM08", "D1", "F-SWEEP", "F-CLOSE", "G1", "G2", "E2", "H7"],
+      "unitOnlyKey": "STATE-BOOT"
+    },
+    "cleanupAndSecurity": {
+      "SECRET_LEAKS_IN_LOGS": 0,
+      "TEMP_DIR_EXISTS": false,
+      "LISTEN_COUNT": 0,
+      "PG_PROC": 0
+    },
+    "notExecuted": [
+      "PHYSICAL HARDWARE HIL: NOT PERFORMED",
+      "FIRMWARE COMPILATION: NOT PERFORMED",
+      "DOCKER BUILD: NOT PERFORMED",
+      "Full PostgreSQL-backed npm test -w server / vitest.isolated.config.ts",
+      "Live Express boot with STATE_STORE_BACKEND=postgres"
+    ]
+  },
+  "gitMutations": {
+    "commit": false,
+    "push": false,
+    "stagedFiles": 0
+  }
+}

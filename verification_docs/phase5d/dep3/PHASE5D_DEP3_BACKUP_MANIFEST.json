@@ -1,0 +1,202 @@
+{
+    "phase":  "5D-DEP-3",
+    "stage":  "Stage B (External Protected Backup + Manifest)",
+    "createdAtUtc":  "20261227T092218Z",
+    "sourceRoot":  "D:\\Antigravity\\Neurolink_V1.1",
+    "backupDirectory":  "D:\\Antigravity\\Neurolink_V1.1_backups_dep3_20261227T092218Z",
+    "acl":  {
+                "exitCode":  0,
+                "principal":  "KHANHTRINHKISS\\kissk",
+                "protectedInheritanceDisabled":  true,
+                "sidsGranted":  [
+                                    "*S-1-5-32-544:(OI)(CI)F",
+                                    "*S-1-5-18:(OI)(CI)F",
+                                    "KHANHTRINHKISS\\kissk:(OI)(CI)F"
+                                ]
+            },
+    "secretsExclusion":  {
+                             "serverDotEnvExcluded":  true,
+                             "leakedDotEnvCount":  0
+                         },
+    "gitBaseline":  {
+                        "branch":  "main",
+                        "head":  "9ae97f7bc4b7fb0b759187d41dc72749df7bcb8c",
+                        "diffCachedStat":  "",
+                        "diffCachedEmpty":  true,
+                        "statusShortCount":  132
+                    },
+    "toolchainBaseline":  {
+                              "rootVitestPresent":  true,
+                              "rootVitestVersion":  "5.0.5",
+                              "clientPackageDeclaresVitest":  false,
+                              "rootWorkspaces":  [
+                                                     "server",
+                                                     "client",
+                                                     "mobile"
+                                                 ],
+                              "clientInsideRootWorkspaces":  true
+                          },
+    "summary":  {
+                    "candidatesTotal":  14,
+                    "backedUpCount":  14,
+                    "verifiedMatchCount":  14,
+                    "allMatched":  true,
+                    "protectedBaselinesCount":  6
+                },
+    "backedUpFiles":  [
+                          {
+                              "relativePath":  "client/package.json",
+                              "sourceBytes":  698,
+                              "backupBytes":  698,
+                              "sourceSha256":  "2282d1543647c92fa6f71e1bcbf1a4e9acf342151125d0bfd28451acae138feb",
+                              "backupSha256":  "2282d1543647c92fa6f71e1bcbf1a4e9acf342151125d0bfd28451acae138feb",
+                              "verifiedMatch":  true
+                          },
+                          {
+                              "relativePath":  "client/src/vite-env.d.ts",
+                              "sourceBytes":  162,
+                              "backupBytes":  162,
+                              "sourceSha256":  "b975f5a7c0aa2341d1e29fcf54fa5113e6339a6f4841c0d03a6663f870cff78a",
+                              "backupSha256":  "b975f5a7c0aa2341d1e29fcf54fa5113e6339a6f4841c0d03a6663f870cff78a",
+                              "verifiedMatch":  true
+                          },
+                          {
+                              "relativePath":  "client/src/api/client.ts",
+                              "sourceBytes":  5094,
+                              "backupBytes":  5094,
+                              "sourceSha256":  "c87ec029402fbec671e2664949997c26d731d36dae1ab1296e7d2f6559cff9eb",
+                              "backupSha256":  "c87ec029402fbec671e2664949997c26d731d36dae1ab1296e7d2f6559cff9eb",
+                              "verifiedMatch":  true
+                          },
+                          {
+                              "relativePath":  "client/src/api/endpoints.ts",
+                              "sourceBytes":  30718,
+                              "backupBytes":  30718,
+                              "sourceSha256":  "a023d98ea13a3b0beaf0811933926303d419ae80253594e34dea6e49372de436",
+                              "backupSha256":  "a023d98ea13a3b0beaf0811933926303d419ae80253594e34dea6e49372de436",
+                              "verifiedMatch":  true
+                          },
+                          {
+                              "relativePath":  "client/src/api/types.ts",
+                              "sourceBytes":  25735,
+                              "backupBytes":  25735,
+                              "sourceSha256":  "c65f984641553c74723e03fcd56a4dfb5cb59d06fad25086bfa3e2bdebeca814",
+                              "backupSha256":  "c65f984641553c74723e03fcd56a4dfb5cb59d06fad25086bfa3e2bdebeca814",
+                              "verifiedMatch":  true
+                          },
+                          {
+                              "relativePath":  "client/src/features/realtime/useRealtimeEvents.ts",
+                              "sourceBytes":  3635,
+                              "backupBytes":  3635,
+                              "sourceSha256":  "84d2af95bf26c3181d4e3e02035c3646b1b023f94114b89222fc1efef97648a5",
+                              "backupSha256":  "84d2af95bf26c3181d4e3e02035c3646b1b023f94114b89222fc1efef97648a5",
+                              "verifiedMatch":  true
+                          },
+                          {
+                              "relativePath":  "client/src/features/eeg/HardwareDevicePanel.tsx",
+                              "sourceBytes":  80722,
+                              "backupBytes":  80722,
+                              "sourceSha256":  "6def13328e7e248c3698c4dee6ddb5ec70a47c43d90f5660daa62d4ecde971fd",
+                              "backupSha256":  "6def13328e7e248c3698c4dee6ddb5ec70a47c43d90f5660daa62d4ecde971fd",
+                              "verifiedMatch":  true
+                          },
+                          {
+                              "relativePath":  "client/src/pages/AdminPage.tsx",
+                              "sourceBytes":  87937,
+                              "backupBytes":  87937,
+                              "sourceSha256":  "59ce281754a952030e5a71b1935cb91ed257c9a12d0ce553c65051815e2dc761",
+                              "backupSha256":  "59ce281754a952030e5a71b1935cb91ed257c9a12d0ce553c65051815e2dc761",
+                              "verifiedMatch":  true
+                          },
+                          {
+                              "relativePath":  "client/vite.config.ts",
+                              "sourceBytes":  1966,
+                              "backupBytes":  1966,
+                              "sourceSha256":  "4b53fcb663ddecaf40baa7f9b2ff1994da5be731daa8507e9dcb3e9838aaf47a",
+                              "backupSha256":  "4b53fcb663ddecaf40baa7f9b2ff1994da5be731daa8507e9dcb3e9838aaf47a",
+                              "verifiedMatch":  true
+                          },
+                          {
+                              "relativePath":  "package.json",
+                              "sourceBytes":  1499,
+                              "backupBytes":  1499,
+                              "sourceSha256":  "d51317d4726febd9775feb2dc7cb9161ae2dfe1a80b5dd5f8a8bfd1c4dc0430e",
+                              "backupSha256":  "d51317d4726febd9775feb2dc7cb9161ae2dfe1a80b5dd5f8a8bfd1c4dc0430e",
+                              "verifiedMatch":  true
+                          },
+                          {
+                              "relativePath":  "server/src/modules/devices/hardware.ws.ts",
+                              "sourceBytes":  31880,
+                              "backupBytes":  31880,
+                              "sourceSha256":  "70bdec59bd42698b6b126211afe5f1b265cda7c54e6f215b79b334e739e0213c",
+                              "backupSha256":  "70bdec59bd42698b6b126211afe5f1b265cda7c54e6f215b79b334e739e0213c",
+                              "verifiedMatch":  true
+                          },
+                          {
+                              "relativePath":  "server/src/modules/devices/devices.service.ts",
+                              "sourceBytes":  55282,
+                              "backupBytes":  55282,
+                              "sourceSha256":  "b277920c8fb5b9bf1afed065f0cda56b0a252fabb37aac0328de0703458e1406",
+                              "backupSha256":  "b277920c8fb5b9bf1afed065f0cda56b0a252fabb37aac0328de0703458e1406",
+                              "verifiedMatch":  true
+                          },
+                          {
+                              "relativePath":  "server/src/modules/realtime/realtime.bus.ts",
+                              "sourceBytes":  5010,
+                              "backupBytes":  5010,
+                              "sourceSha256":  "020429cddf75c202641777f8d242fb928ad9f7e79ef76e7f9f182b4b9a0ef8d1",
+                              "backupSha256":  "020429cddf75c202641777f8d242fb928ad9f7e79ef76e7f9f182b4b9a0ef8d1",
+                              "verifiedMatch":  true
+                          },
+                          {
+                              "relativePath":  "server/src/modules/realtime/realtime.routes.ts",
+                              "sourceBytes":  1369,
+                              "backupBytes":  1369,
+                              "sourceSha256":  "36be7ff7806aa05ec7d689c8c5202a687d3b8fdcf3dada09cf65c0ac98acd88b",
+                              "backupSha256":  "36be7ff7806aa05ec7d689c8c5202a687d3b8fdcf3dada09cf65c0ac98acd88b",
+                              "verifiedMatch":  true
+                          }
+                      ],
+    "protectedUntouchedBaselines":  [
+                                        {
+                                            "relativePath":  "server/src/modules/state-store/state-store.config.ts",
+                                            "note":  "F-001",
+                                            "bytes":  4502,
+                                            "sha256":  "1e9fe6207d03e119470c9097d73954b8a907d761a3c3bb465bac961a57149019"
+                                        },
+                                        {
+                                            "relativePath":  "server/prisma/schema.prisma",
+                                            "note":  "protected baseline",
+                                            "bytes":  51284,
+                                            "sha256":  "552cbce9bea5aa6a0b8d645b9909274e2cb28ced311c280e8cd7e9c5cfd4c40c"
+                                        },
+                                        {
+                                            "relativePath":  "server/storage/state/eeg_datasets.json",
+                                            "note":  "protected baseline",
+                                            "bytes":  4976,
+                                            "sha256":  "f7debc6e7c1f885c9260a2feece545baf085e72867e61f31d9718cd83d81ebaa"
+                                        },
+                                        {
+                                            "relativePath":  "server/storage/state/communities.json",
+                                            "note":  "protected baseline",
+                                            "bytes":  4064,
+                                            "sha256":  "681d1865d3d8c8798ff889c8a03b59d106879bb47d98ea1fcd3ca907692f056e"
+                                        },
+                                        {
+                                            "relativePath":  "node_red/flows.json",
+                                            "note":  "protected baseline",
+                                            "bytes":  102186,
+                                            "sha256":  "d7284f8bcacbb3db5768050b19e24e412d09636c66ec4d25bd1cc8dc092e544d"
+                                        },
+                                        {
+                                            "relativePath":  "node_red/settings.js",
+                                            "note":  "protected baseline",
+                                            "bytes":  6569,
+                                            "sha256":  "ad68b78ad70b749abcc282c8ce4a37a3c1b0c2a7497d44e1159bb031848e9628"
+                                        }
+                                    ],
+    "manifestCopies":  [
+                           "D:\\Antigravity\\Neurolink_V1.1_backups_dep3_20261227T092218Z\\backup_manifest.json",
+                           "D:\\Antigravity\\Neurolink_V1.1\\verification_docs\\phase5d\\dep3\\PHASE5D_DEP3_BACKUP_MANIFEST.json"
+                       ]
+}
