@@ -5,6 +5,8 @@
  * - Normalizes errors into ApiError { status, code, message, details }.
  */
 
+import { buildApiUrl, type ApiQueryParams } from './config';
+
 export interface ApiErrorBody {
   error: { code: string; message: string; details?: { path: string; message: string }[] };
 }
@@ -31,18 +33,8 @@ type Method = 'GET' | 'POST' | 'PATCH' | 'DELETE';
 interface RequestOptions {
   method?: Method;
   body?: unknown;
-  query?: Record<string, string | number | boolean | undefined | null>;
+  query?: ApiQueryParams;
   signal?: AbortSignal;
-}
-
-function buildUrl(path: string, query?: RequestOptions['query']) {
-  const url = new URL(`/api${path}`, window.location.origin);
-  if (query) {
-    for (const [key, value] of Object.entries(query)) {
-      if (value !== undefined && value !== null && value !== '') url.searchParams.set(key, String(value));
-    }
-  }
-  return url.pathname + url.search;
 }
 
 const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
@@ -63,7 +55,7 @@ export async function api<T>(path: string, options: RequestOptions = {}): Promis
   const controller = options.signal ? null : new AbortController();
   let timedOut = false;
   const timeoutId = controller
-    ? window.setTimeout(() => {
+    ? globalThis.setTimeout(() => {
         timedOut = true;
         controller.abort();
       }, DEFAULT_REQUEST_TIMEOUT_MS)
@@ -72,7 +64,7 @@ export async function api<T>(path: string, options: RequestOptions = {}): Promis
   let res: Response;
   let data: unknown = null;
   try {
-    res = await fetch(buildUrl(path, options.query), {
+    res = await fetch(buildApiUrl(path, options.query), {
       method,
       headers,
       body,
@@ -94,7 +86,7 @@ export async function api<T>(path: string, options: RequestOptions = {}): Promis
     }
     throw new ApiError(0, 'NETWORK_ERROR', 'Không thể kết nối tới máy chủ. Vui lòng thử lại.');
   } finally {
-    if (timeoutId !== undefined) window.clearTimeout(timeoutId);
+    if (timeoutId !== undefined) globalThis.clearTimeout(timeoutId);
   }
 
   if (!res.ok) {

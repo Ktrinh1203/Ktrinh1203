@@ -30,6 +30,7 @@ import { adminApi, adminRewardsApi } from '../api/endpoints';
 import { Alert, Avatar, Button, Card, EmptyState, Input, Spinner, Textarea } from '../components/ui';
 import { ProfessionalBadge } from '../components/user/ProfessionalBadge';
 import { errorMessage } from '../api/client';
+import { buildApiUrl } from '../api/config';
 import { useAuth } from '../features/auth/AuthContext';
 import type {
   ContributionItem,
@@ -313,7 +314,7 @@ function DossierCard({
                           </span>
                         </div>
                         <a
-                          href={`/api/admin/verifications/requests/${req.id}/documents/${doc.id}`}
+                          href={buildApiUrl(`/admin/verifications/requests/${req.id}/documents/${doc.id}`)}
                           target="_blank"
                           rel="noreferrer"
                           className="inline-flex items-center gap-1.5 text-brand-700 font-semibold hover:underline break-all"

@@ -1,34 +1,65 @@
-import { useEffect } from 'react';
+import { useEffect, useSyncExternalStore } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { useAuth } from '../auth/AuthContext';
+import {
+  createRealtimeController,
+  DEVICE_SSE_EVENTS,
+  type DeviceSseEventName,
+  type RealtimeSnapshot,
+  type RealtimeStreamController,
+} from './realtimeLifecycle';
 
 export const DEVICE_REALTIME_EVENT_NAME = 'neurolink:device-event';
 
-type DeviceSseEventName =
-  | 'device:waveform'
-  | 'device:telemetry'
-  | 'device:alert'
-  | 'device:session';
+const INITIAL_SNAPSHOT: RealtimeSnapshot = {
+  state: 'DISCONNECTED',
+  authExpired: false,
+  reconnectAttempt: 0,
+  connectionGeneration: 0,
+  lastError: null,
+  lastEventAt: null,
+};
 
-const DEVICE_SSE_EVENTS: readonly DeviceSseEventName[] = [
-  'device:waveform',
-  'device:telemetry',
-  'device:alert',
-  'device:session',
-];
+let sharedSnapshot: RealtimeSnapshot = { ...INITIAL_SNAPSHOT };
+let activeController: RealtimeStreamController | null = null;
+const subscribers = new Set<() => void>();
 
-function parseSseData(raw: string): Record<string, unknown> {
-  if (!raw) return {};
-  try {
-    const parsed: unknown = JSON.parse(raw);
-    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-      return parsed as Record<string, unknown>;
-    }
-    return { value: parsed };
-  } catch {
-    return {};
+function updateSharedSnapshot(next: RealtimeSnapshot) {
+  sharedSnapshot = next;
+  for (const listener of subscribers) {
+    listener();
   }
 }
+
+function subscribeRealtimeSnapshot(listener: () => void): () => void {
+  subscribers.add(listener);
+  return () => {
+    subscribers.delete(listener);
+  };
+}
+
+function getRealtimeSnapshot(): RealtimeSnapshot {
+  return sharedSnapshot;
+}
+
+export function triggerRealtimeReconnect(): Promise<void> {
+  if (!activeController) return Promise.resolve();
+  return activeController.reconnectNow();
+}
+
+export function useRealtimeStatus(): RealtimeSnapshot & { reconnectNow: () => Promise<void> } {
+  const snap = useSyncExternalStore(
+    subscribeRealtimeSnapshot,
+    getRealtimeSnapshot,
+    getRealtimeSnapshot,
+  );
+  return {
+    ...snap,
+    reconnectNow: triggerRealtimeReconnect,
+  };
+}
+
+const DEVICE_SSE_SET = new Set<string>(DEVICE_SSE_EVENTS);
 
 export function useRealtimeEvents(enabled?: boolean) {
   const { user } = useAuth();
@@ -37,68 +68,63 @@ export function useRealtimeEvents(enabled?: boolean) {
 
   useEffect(() => {
     if (!isActive || typeof EventSource === 'undefined') {
+      updateSharedSnapshot({
+        ...INITIAL_SNAPSHOT,
+        connectionGeneration: sharedSnapshot.connectionGeneration,
+      });
       return;
     }
 
-    const es = new EventSource('/api/realtime/stream', { withCredentials: true });
-
-    const onMessageNew = () => {
-      void queryClient.invalidateQueries({ queryKey: ['messages'] });
-      void queryClient.invalidateQueries({ queryKey: ['conversations'] });
-    };
-
-    const onNotificationNew = () => {
-      void queryClient.invalidateQueries({ queryKey: ['notifications'] });
-    };
-
-    const onWalletOrPaymentUpdate = () => {
-      void queryClient.invalidateQueries({ queryKey: ['rewards'] });
-      void queryClient.invalidateQueries({ queryKey: ['wallet'] });
-      void queryClient.invalidateQueries({ queryKey: ['my-wallet'] });
-      void queryClient.invalidateQueries({ queryKey: ['payments'] });
-    };
-
-    const deviceHandlers = new Map<DeviceSseEventName, EventListener>();
-
-    for (const eventName of DEVICE_SSE_EVENTS) {
-      const handler: EventListener = (evt) => {
-        const messageEvent = evt as MessageEvent<string>;
-        const payload = parseSseData(messageEvent.data);
-        if (typeof window !== 'undefined') {
-          window.dispatchEvent(
-            new CustomEvent(DEVICE_REALTIME_EVENT_NAME, {
-              detail: { type: eventName, payload },
-            }),
-          );
+    const controller = createRealtimeController({
+      onStateChange: (snap) => {
+        updateSharedSnapshot(snap);
+      },
+      onEvent: (eventName, payload) => {
+        if (eventName === 'message:new') {
+          void queryClient.invalidateQueries({ queryKey: ['messages'] });
+          void queryClient.invalidateQueries({ queryKey: ['conversations'] });
+          return;
         }
-        if (eventName !== 'device:waveform') {
-          void queryClient.invalidateQueries({ queryKey: ['devices'] });
+        if (eventName === 'notification:new') {
+          void queryClient.invalidateQueries({ queryKey: ['notifications'] });
+          return;
         }
-      };
-      deviceHandlers.set(eventName, handler);
-      es.addEventListener(eventName, handler);
-    }
+        if (eventName === 'payment:paid' || eventName === 'wallet:updated') {
+          void queryClient.invalidateQueries({ queryKey: ['rewards'] });
+          void queryClient.invalidateQueries({ queryKey: ['wallet'] });
+          void queryClient.invalidateQueries({ queryKey: ['my-wallet'] });
+          void queryClient.invalidateQueries({ queryKey: ['payments'] });
+          return;
+        }
+        if (DEVICE_SSE_SET.has(eventName)) {
+          if (typeof window !== 'undefined') {
+            window.dispatchEvent(
+              new CustomEvent(DEVICE_REALTIME_EVENT_NAME, {
+                detail: { type: eventName as DeviceSseEventName, payload },
+              }),
+            );
+          }
+          if (eventName !== 'device:waveform') {
+            void queryClient.invalidateQueries({ queryKey: ['devices'] });
+          }
+        }
+      },
+    });
 
-    es.onerror = () => {
-      // Browser EventSource automatically retries on transient disconnects unless CLOSED.
-      console.warn('[Realtime SSE] Kết nối tạm thời gián đoạn (readyState=%d).', es.readyState);
-    };
-
-    es.addEventListener('message:new', onMessageNew);
-    es.addEventListener('notification:new', onNotificationNew);
-    es.addEventListener('payment:paid', onWalletOrPaymentUpdate);
-    es.addEventListener('wallet:updated', onWalletOrPaymentUpdate);
+    activeController = controller;
+    void controller.connect();
 
     return () => {
-      es.onerror = null;
-      es.removeEventListener('message:new', onMessageNew);
-      es.removeEventListener('notification:new', onNotificationNew);
-      es.removeEventListener('payment:paid', onWalletOrPaymentUpdate);
-      es.removeEventListener('wallet:updated', onWalletOrPaymentUpdate);
-      for (const [eventName, handler] of deviceHandlers.entries()) {
-        es.removeEventListener(eventName, handler);
+      if (activeController === controller) {
+        activeController = null;
       }
-      es.close();
+      controller.dispose();
+      updateSharedSnapshot({
+        ...INITIAL_SNAPSHOT,
+        connectionGeneration: sharedSnapshot.connectionGeneration,
+      });
     };
   }, [isActive, queryClient]);
+
+  return useRealtimeStatus();
 }

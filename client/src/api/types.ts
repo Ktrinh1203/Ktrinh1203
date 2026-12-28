@@ -943,6 +943,8 @@ export interface CommunitySpotlightProfessional {
 export type DeviceStatus = 'OFFLINE' | 'ONLINE' | 'STREAMING' | 'ALERT';
 export type DeviceAlertSeverity = 'INFO' | 'WARNING' | 'CRITICAL';
 export type DeviceSimulationScenario = 'normal' | 'stroke_alert' | 'low_battery';
+export type QeegProvenance = 'PYTHON_QEEG' | 'TS_DSP_FALLBACK' | 'DEGRADED' | 'ERROR' | 'UNKNOWN';
+export type DeviceCommandLifecycleStatus = 'PENDING' | 'SENT' | 'ACKNOWLEDGED' | 'FAILED' | 'TIMEOUT';
 
 export interface HardwareDeviceItem {
   id: string;
@@ -968,8 +970,123 @@ export interface HardwareDeviceItem {
   lastLeadOffMask: number | null;
   sdRecording: boolean;
   isWsConnected?: boolean;
+  wsConnected?: boolean;
+  bufferedSampleCount?: number;
+  actualSps?: number | null;
+  processingProvenance?: QeegProvenance | string | null;
+  processingDegraded?: boolean | null;
+  processingEngineSource?: string | null;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface DeviceDiagnosticsCommandSummary {
+  commandId: string;
+  command: string;
+  status: DeviceCommandLifecycleStatus;
+  errorCode: string | null;
+  idempotent: boolean;
+  createdAt: string;
+  sentAt: string | null;
+  acknowledgedAt: string | null;
+  expiresAt: string;
+  firmwareSupported: boolean;
+  commandCategory: string;
+}
+
+export type DeviceLifecycleEventType =
+  | 'CONNECT'
+  | 'DISCONNECT'
+  | 'SESSION_REPLACED'
+  | 'HEARTBEAT_TIMEOUT'
+  | 'AUTH_FAILED';
+
+export interface DeviceDiagnosticsReconnectEvent {
+  event: DeviceLifecycleEventType | string;
+  timestamp: string;
+  detail: string | null;
+  sessionSeq: number | null;
+  gatewayBootId: string | null;
+}
+
+export interface DevicePacketDiagnostics {
+  deviceCode: string;
+  validationFailureCount: number;
+  nonFiniteFrameCount: number;
+  resyncCount: number;
+  resyncSkippedBytes: number;
+  lastValidationFailureReason: string | null;
+  lastValidationFailureAt: string | null;
+  lastResyncAt: string | null;
+  connectCount: number;
+  disconnectCount: number;
+  sessionReplacedCount: number;
+  heartbeatTimeoutCount: number;
+  authFailedCount: number;
+  failureReasons: Record<string, number>;
+  reconnectHistory: DeviceDiagnosticsReconnectEvent[];
+}
+
+export interface DeviceGatewayEpochState {
+  currentBootId: string | null;
+  currentBootRank: number;
+  lastSeq: number;
+  scalarLastSeq: number | null;
+  knownBootCount: number;
+}
+
+export interface DeviceActiveWsSession {
+  sessionId: string;
+  ipAddress: string | null;
+  connectedAt: string;
+  lastSeenAt: string;
+}
+
+export interface DeviceDiagnosticsResponse {
+  device: HardwareDeviceItem;
+  actualSps: number | null;
+  processingProvenance: QeegProvenance | string | null;
+  processingDegraded: boolean | null;
+  processingEngineSource: string | null;
+  packetDiagnostics: DevicePacketDiagnostics;
+  gatewayEpoch: DeviceGatewayEpochState | null;
+  activeWsSession: DeviceActiveWsSession | null;
+  commands: DeviceDiagnosticsCommandSummary[];
+}
+
+export interface DeviceCommandStatusItem {
+  commandId: string;
+  deviceId: string;
+  deviceCode: string;
+  command: string;
+  idempotent: boolean;
+  status: DeviceCommandLifecycleStatus;
+  via: string;
+  sessionId: string | null;
+  attempts: number;
+  maxRetries: number;
+  createdAt: string;
+  expiresAt: string;
+  sentAt: string | null;
+  acknowledgedAt: string | null;
+  failedAt: string | null;
+  timedOutAt: string | null;
+  lateAckAt: string | null;
+  errorCode: string | null;
+  detail: string | null;
+}
+
+export interface SendDeviceCommandResponse {
+  ok: boolean;
+  dispatched: boolean;
+  via: 'WS_DIRECT' | 'NODERED_HTTP' | 'OFFLINE' | string;
+  command: string;
+  commandId: string;
+  status: DeviceCommandLifecycleStatus;
+  deviceCode: string;
+  expiresAt: string;
+  ackRequired: boolean;
+  idempotent: boolean;
 }
 
 export interface DeviceTelemetryPoint {
@@ -1034,7 +1151,7 @@ export interface DeviceRecordingSessionItem {
 
 export interface DeviceGatewayInfo {
   wsPath: string;
-  nodeRedUrl: string;
+  nodeRedUrl?: string;
   ingestPath: string;
 }
 
@@ -1051,10 +1168,20 @@ export interface DeviceWaveformEventPayload {
   sampleRateSps?: number;
   channels?: string[];
   samples?: number[][];
+  timestamp?: string;
 }
 
+export type DeviceSseEventName =
+  | 'device:waveform'
+  | 'device:telemetry'
+  | 'device:alert'
+  | 'device:session'
+  | 'device:command'
+  | 'device:heartbeat'
+  | 'device:status';
+
 export interface DeviceRealtimeEventDetail {
-  type: 'device:waveform' | 'device:telemetry' | 'device:alert' | 'device:session';
+  type: DeviceSseEventName;
   payload: Record<string, unknown>;
 }
 

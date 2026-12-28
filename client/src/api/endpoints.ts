@@ -1,4 +1,5 @@
 import { api } from './client';
+import { buildApiUrl } from './config';
 import type {
   AuthResponse,
   CommentItem,
@@ -575,7 +576,7 @@ export const qeegApi = {
       body,
     }),
   exportPdfSummaryUrl: (caseId: string) =>
-    `/api/qeeg/export-pdf-summary?caseId=${encodeURIComponent(caseId)}`,
+    buildApiUrl('/qeeg/export-pdf-summary', { caseId }),
   saveToPlatform: (body: {
     title: string;
     clinicalCategory: import('./types').ClinicalCategory;
@@ -659,13 +660,13 @@ export const neuralDbApi = {
   exportUrl: (
     format: 'csv' | 'jsonl',
     query?: { clinicalCategory?: string; split?: string; schemaVersion?: string },
-  ) => {
-    const params = new URLSearchParams({ format });
-    if (query?.clinicalCategory) params.set('clinicalCategory', query.clinicalCategory);
-    if (query?.split) params.set('split', query.split);
-    if (query?.schemaVersion) params.set('schemaVersion', query.schemaVersion);
-    return `/api/neural-db/export?${params.toString()}`;
-  },
+  ) =>
+    buildApiUrl('/neural-db/export', {
+      format,
+      clinicalCategory: query?.clinicalCategory,
+      split: query?.split,
+      schemaVersion: query?.schemaVersion,
+    }),
 };
 
 export const consultationsApi = {
@@ -815,6 +816,8 @@ export const devicesApi = {
       device: import('./types').HardwareDeviceItem;
       apiKey: string;
       wifiSetCommand: string;
+      wsAuthHeader?: string;
+      wsAuthGuidance?: string;
     }>('/devices', { method: 'POST', body }),
   update: (
     id: string,
@@ -837,10 +840,21 @@ export const devicesApi = {
       logs: import('./types').DeviceTelemetryPoint[];
       bufferedSamples: number[][];
     }>(`/devices/${encodeURIComponent(id)}/telemetry`),
+  getDiagnostics: (deviceId: string) => {
+    const path = `/devices/${encodeURIComponent(deviceId)}/diagnostics`;
+    const resolved = buildApiUrl(path);
+    return api<import('./types').DeviceDiagnosticsResponse>(
+      resolved.startsWith('/api/') ? resolved.slice(4) : path,
+    );
+  },
   sendCommand: (id: string, command: string) =>
-    api<{ dispatched: boolean; via: string; command: string }>(
+    api<import('./types').SendDeviceCommandResponse>(
       `/devices/${encodeURIComponent(id)}/command`,
       { method: 'POST', body: { command } },
+    ),
+  getCommandStatus: (id: string, commandId: string) =>
+    api<{ command: import('./types').DeviceCommandStatusItem }>(
+      `/devices/${encodeURIComponent(id)}/commands/${encodeURIComponent(commandId)}`,
     ),
   simulate: (
     id: string,
