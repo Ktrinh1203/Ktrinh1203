@@ -20,6 +20,38 @@ Chiến lược kinh doanh chi tiết và phân tích rủi ro pháp lý - lâm 
 
 ---
 
+## QUICK START — WINDOWS
+
+Nhấp đúp vào [`NeuroLink.bat`](./NeuroLink.bat) tại thư mục gốc để mở menu khởi chạy tương tác:
+
+- **`[1] Start NeuroLink Web`** — Khởi chạy PostgreSQL (`:5432`), Express API (`:4000`) và Web Client (`:5173`), tự động mở `http://localhost:5173`.
+- **`[2] Start Node-RED Gateway`** — Khởi chạy cổng IoT Node-RED v5.0.12 cô lập (`:1880`, không cài đặt vào `node_modules` gốc).
+- **`[3] Start All Services`** — Khởi chạy toàn bộ stack qua `npm run dev:all` (PostgreSQL `:5432`, Express `:4000`, Web `:5173`, Node-RED `:1880`, Mobile `:5174`).
+- **`[4] Check System Requirements`** — Kiểm tra Node.js (`>= 20`), `npm`, Python (tùy chọn), `node_modules/`, PostgreSQL, sự hiện diện khóa `.env` (không in giá trị bí mật), bộ nhớ đệm Node-RED và trạng thái các cổng `5432, 4000, 5173, 1880, 5174` (không cần Docker).
+
+Cũng có thể chạy trực tiếp từ dòng lệnh:
+
+```powershell
+.\NeuroLink.bat -Action Web -NoBrowser -NoPause
+.\NeuroLink.bat -Action NodeRed -NoBrowser -NoPause
+.\NeuroLink.bat -Action All -NoBrowser -NoPause
+.\NeuroLink.bat -Action Check -NoPause
+```
+
+### Thiết lập Lần đầu & Địa chỉ Mặc định
+1. Cài **Node.js >= 20** (`https://nodejs.org`). Khi chạy `[1] Web` hoặc `[3] All`, launcher tự động kiểm tra và chạy `npm ci` + `npm run db:generate -w server` nếu `node_modules/` hoặc Prisma Client chưa có hoặc bị gián đoạn (tùy chọn `[2] NodeRed` chạy cô lập bằng Node thuần, không cần `node_modules` gốc).
+2. Tạo `server/.env` từ [`server/.env.example`](./server/.env.example) và điền `DATABASE_URL` thực tế (thay placeholder `CHANGE_ME`; nếu `.env.example` chưa có `DATABASE_URL` hợp lệ thì launcher dừng an toàn, không ghi cấu hình lỗi và không bao giờ ghi đè `server/.env` đã có). Launcher tự chạy `bootstrap-nodered-env.mjs` để tạo/đồng bộ `NODERED_INGEST_SECRET` và `node_red/.env.local`.
+3. Khi `server/data/db` chưa tồn tại, `pg-daemon` sẽ tự khởi tạo cụm PostgreSQL 16 cục bộ ở lần chạy đầu (sau đó chạy `npm run db:deploy -w server` và `npm run db:seed -w server` nếu cần tạo bảng và dữ liệu mẫu). Nếu `server/data/db` tồn tại dở dang (thiếu `PG_VERSION`) hoặc còn `postmaster.pid`, launcher dừng an toàn với hướng dẫn kiểm tra mà không tự xóa dữ liệu.
+4. **Địa chỉ mặc định:** Web `http://localhost:5173` | Express API `http://127.0.0.1:4000` | Node-RED Gateway `http://localhost:1880` (`ws://127.0.0.1:1880/ws/hardware`) | Mobile `http://localhost:5174`.
+5. **Dừng hệ thống:** Nhấn `Ctrl+C` trong cửa sổ launcher để dừng sạch toàn bộ tiến trình con do phiên đó khởi tạo. Log chạy được lưu ngoài repo tại `%LOCALAPPDATA%\NeuroLink\root-launcher\logs\`.
+
+### Lỗi thường gặp & Lưu ý Bảo mật
+- **Xung đột cổng (exit code `2`):** Nếu cổng cần thiết đang bị tiến trình khác chiếm dụng, launcher in rõ cổng, PID và tên tiến trình rồi thoát an toàn mà **không** tự ý kill tiến trình lạ.
+- **Thiếu `node_modules` / `DATABASE_URL` / PostgreSQL:** Launcher báo rõ lệnh khắc phục và dừng an toàn (exit code `1`).
+- **Bảo mật `.env` & Node-RED Admin Editor:** Các tệp `server/.env` và `node_red/.env.local` giữ bí mật cục bộ, không bao giờ được in ra console hay log. Trình soạn thảo **Node-RED Admin Editor (`GET /red -> 404`) bị tắt mặc định vì lý do bảo mật** — launcher sẽ **không** mở `http://localhost:1880` trên trình duyệt khi Admin Editor đang tắt.
+
+---
+
 ## 1. Khởi động Toàn Hệ thống bằng 1 Lệnh (Unified Mega-Server)
 
 Từ thư mục gốc dự án (`D:\PRJ_Personal\eeg_projects\software_neuronlink_eeg`), chạy lệnh sau hoặc nhấp đúp vào [start.bat](./start.bat) trên Windows:
