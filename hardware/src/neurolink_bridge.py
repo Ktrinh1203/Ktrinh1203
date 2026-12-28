@@ -13,14 +13,18 @@ from __future__ import annotations
 import base64
 import csv
 import hashlib
+import hmac
 import json
 import os
+import re
 import socket
 import struct
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
+from collections import deque
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -55,6 +59,61 @@ except ImportError:  # pragma: no cover
 
 WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 WS_MAX_PAYLOAD_BYTES = 65536
+DEVICE_CODE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{1,39}$")
+HEARTBEAT_DEFAULT_MS = 10000
+HEARTBEAT_MIN_MS = 1000
+HEARTBEAT_MAX_MS = 60000
+RX_IDLE_TIMEOUT_DEFAULT_MS = 30000
+RX_IDLE_TIMEOUT_MIN_MS = 3000
+RX_IDLE_TIMEOUT_MAX_MS = 300000
+NON_IDEMPOTENT_COMMANDS = frozenset({"MKR", "REC_START", "REC_STOP", "BLE_BURST", "CFG_RESET", "RECOVER"})
+
+
+def clamp_heartbeat_ms(ms: int) -> int:
+    return max(HEARTBEAT_MIN_MS, min(HEARTBEAT_MAX_MS, int(ms)))
+
+
+def clamp_rx_idle_timeout_ms(ms: int) -> int:
+    return max(RX_IDLE_TIMEOUT_MIN_MS, min(RX_IDLE_TIMEOUT_MAX_MS, int(ms)))
+
+
+def get_env_device_credentials() -> tuple[str, str]:
+    """Read NEUROLINK_DEVICE_CODE (trimmed/uppercased) and NEUROLINK_DEVICE_KEY from environment (zero defaults)."""
+    return (
+        os.environ.get("NEUROLINK_DEVICE_CODE", "").strip().upper(),
+        os.environ.get("NEUROLINK_DEVICE_KEY", ""),
+    )
+
+
+def get_env_nodered_secret() -> str:
+    """Read NODERED_INGEST_SECRET from environment (zero defaults)."""
+    return os.environ.get("NODERED_INGEST_SECRET", "").strip()
+
+
+def validate_device_credentials(device_code: str | None, device_key: str | None) -> tuple[str, str]:
+    """Validate non-empty deviceCode (2..40 chars, normalized uppercase) and deviceKey before WS connection (never logs secrets)."""
+    normalized_code = device_code.strip().upper() if isinstance(device_code, str) else ""
+    if not normalized_code or not DEVICE_CODE_RE.fullmatch(normalized_code):
+        raise ValueError("AUTH_NOT_CONFIGURED: invalid or missing deviceCode")
+    if (
+        not isinstance(device_key, str)
+        or len(device_key) == 0
+        or len(device_key) > 128
+        or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in device_key)
+    ):
+        raise ValueError("AUTH_NOT_CONFIGURED: invalid or missing deviceKey")
+    return normalized_code, device_key
+
+
+def sanitize_ws_url_or_path(raw_target: str) -> str:
+    """Reject query-string auth (?key=, ?apiKey=, ?token=) on WS paths/URLs."""
+    parsed = urllib.parse.urlsplit(raw_target)
+    if parsed.query:
+        params = urllib.parse.parse_qs(parsed.query, keep_blank_values=True)
+        lowered = {k.lower() for k in params}
+        if lowered & {"key", "apikey", "token"}:
+            raise ValueError("QUERY_KEY_AUTH_DISABLED")
+    return raw_target
 
 
 def compute_ws_accept_key(sec_websocket_key: str) -> str:
@@ -214,8 +273,23 @@ def post_eeg_epoch(
     timeout_s: float = 5.0,
     max_retries: int = 2,
     retry_backoff_s: float = 0.3,
+    nodered_secret: str | None = None,
 ) -> dict[str, Any]:
-    """POST an EEG CSV epoch to NeuroLink `/api/qeeg/analyze-csv` with retry & offline resilience."""
+    """POST an EEG CSV epoch to NeuroLink `/api/qeeg/analyze-csv` with fail-closed secret auth."""
+    secret = (
+        nodered_secret.strip()
+        if isinstance(nodered_secret, str)
+        else get_env_nodered_secret()
+    )
+    if not secret:
+        return {
+            "ok": False,
+            "status": 401,
+            "error": "NODERED_INGEST_SECRET missing (fail-closed)",
+            "offline": False,
+            "attempts": 0,
+        }
+
     endpoint = f"{server_url.rstrip('/')}/api/qeeg/analyze-csv"
     body = json.dumps(
         {
@@ -234,7 +308,11 @@ def post_eeg_epoch(
         req = urllib.request.Request(
             endpoint,
             data=body,
-            headers={"Content-Type": "application/json", "Accept": "application/json"},
+            headers={
+                "Content-Type": "application/json",
+                "Accept": "application/json",
+                "x-nodered-secret": secret,
+            },
             method="POST",
         )
         try:
@@ -322,8 +400,294 @@ def format_triage_status_line(
     return f"[Epoch #{epoch_idx:04d}] {tier1} | {tier2}"
 
 
+class HardwareWsClient:
+    """RFC 6455 WebSocket client implementing DEP-2C header + first-frame auth, ACK & heartbeat."""
+
+    def __init__(
+        self,
+        ws_url: str,
+        device_code: str | None = None,
+        device_key: str | None = None,
+        heartbeat_ms: int = HEARTBEAT_DEFAULT_MS,
+        rx_idle_timeout_ms: int = RX_IDLE_TIMEOUT_DEFAULT_MS,
+        on_command: Callable[[str], tuple[bool, str]] | None = None,
+        connect_timeout_s: float = 5.0,
+    ) -> None:
+        sanitize_ws_url_or_path(ws_url)
+        parsed = urllib.parse.urlsplit(ws_url)
+        if parsed.scheme not in ("ws",) or not parsed.hostname:
+            raise ValueError("Unsupported WebSocket URL (expected ws://host[:port]/path)")
+        env_code, env_key = get_env_device_credentials()
+        raw_code = device_code if device_code is not None else env_code
+        raw_key = device_key if device_key is not None else env_key
+        self.device_code, self._device_key = validate_device_credentials(raw_code, raw_key)
+        self.ws_url = ws_url
+        self.host = parsed.hostname
+        self.port = parsed.port or 80
+        self.path = parsed.path or "/ws/hardware"
+        self.heartbeat_ms = clamp_heartbeat_ms(heartbeat_ms)
+        self.rx_idle_timeout_ms = clamp_rx_idle_timeout_ms(rx_idle_timeout_ms)
+        self._on_command = on_command
+        self._connect_timeout_s = connect_timeout_s
+
+        self._sock: socket.socket | None = None
+        self._sock_lock = threading.Lock()
+        self.auth_confirmed: bool = False
+        self.last_auth_result: dict[str, Any] | None = None
+        self._hb_seq: int = 0
+        self._start_monotonic = time.monotonic()
+        self._last_rx_monotonic = self._start_monotonic
+        self._last_hb_monotonic = self._start_monotonic
+        self._cmd_history: deque[tuple[str, str, str, str]] = deque(maxlen=8)
+
+    def connect(self, auth_timeout_s: float = 5.0) -> dict[str, Any]:
+        """Connect, send x-device-code/x-device-key upgrade headers, auth JSON, and wait for auth_result."""
+        validate_device_credentials(self.device_code, self._device_key)
+        sanitize_ws_url_or_path(self.path)
+
+        sock = socket.create_connection((self.host, self.port), timeout=self._connect_timeout_s)
+        try:
+            ws_key = base64.b64encode(os.urandom(16)).decode("ascii")
+            req = (
+                f"GET {self.path} HTTP/1.1\r\n"
+                f"Host: {self.host}:{self.port}\r\n"
+                "Upgrade: websocket\r\n"
+                "Connection: Upgrade\r\n"
+                f"Sec-WebSocket-Key: {ws_key}\r\n"
+                "Sec-WebSocket-Version: 13\r\n"
+                f"x-device-code: {self.device_code}\r\n"
+                f"x-device-key: {self._device_key}\r\n\r\n"
+            ).encode("ascii")
+            sock.sendall(req)
+
+            hdr_buf = bytearray()
+            while b"\r\n\r\n" not in hdr_buf:
+                chunk = sock.recv(1024)
+                if not chunk:
+                    raise ConnectionError("WebSocket upgrade closed before HTTP 101")
+                hdr_buf.extend(chunk)
+                if len(hdr_buf) > 4096:
+                    raise ValueError("HTTP upgrade response too large")
+            hdr_text = hdr_buf.decode("iso-8859-1", errors="replace")
+            status_line = hdr_text.split("\r\n", 1)[0]
+            if " 101 " not in status_line:
+                raise PermissionError(f"WebSocket upgrade rejected: {status_line}")
+            expected_accept = compute_ws_accept_key(ws_key)
+            if f"sec-websocket-accept: {expected_accept}".lower() not in hdr_text.lower():
+                raise ValueError("Invalid Sec-WebSocket-Accept from server")
+
+            # Send first-frame JSON auth handshake immediately after 101
+            auth_payload = json.dumps(
+                {"type": "auth", "deviceCode": self.device_code, "deviceKey": self._device_key}
+            ).encode("utf-8")
+            sock.sendall(encode_ws_frame(0x01, auth_payload, masked=True))
+
+            sock.settimeout(auth_timeout_s)
+            deadline = time.monotonic() + auth_timeout_s
+            while time.monotonic() < deadline:
+                frame = recv_ws_frame(sock)
+                if frame is None:
+                    raise ConnectionError("Socket closed before auth_result")
+                opcode, payload = frame
+                if opcode == 0x08:
+                    raise PermissionError("Server closed WebSocket during auth")
+                if opcode == 0x09:
+                    sock.sendall(encode_ws_frame(0x0A, payload, masked=True))
+                    continue
+                if opcode == 0x01 and payload:
+                    parsed = json.loads(payload.decode("utf-8", errors="replace"))
+                    if isinstance(parsed, dict) and parsed.get("type") == "auth_result":
+                        self.last_auth_result = parsed
+                        if parsed.get("ok") is True:
+                            self._sock = sock
+                            self.auth_confirmed = True
+                            now = time.monotonic()
+                            self._last_rx_monotonic = now
+                            self._last_hb_monotonic = now
+                            return parsed
+                        raise PermissionError(f"AUTH_REJECTED: {parsed.get('error', 'ok=false')}")
+            raise TimeoutError("Timed out waiting for auth_result")
+        except Exception:
+            self.auth_confirmed = False
+            try:
+                sock.close()
+            except OSError:
+                pass
+            raise
+
+    def send_disconnect_notice(self) -> bool:
+        """Send graceful disconnect notice before closing an authenticated WS session."""
+        with self._sock_lock:
+            if self._sock is None or not self.auth_confirmed:
+                return False
+            notice = json.dumps(
+                {
+                    "type": "disconnect",
+                    "deviceCode": self.device_code,
+                }
+            ).encode("utf-8")
+            try:
+                self._sock.sendall(encode_ws_frame(0x01, notice, masked=True))
+                return True
+            except OSError:
+                return False
+
+    def sendDisconnectNotice(self) -> bool:
+        """CamelCase alias matching firmware helper naming."""
+        return self.send_disconnect_notice()
+
+    def close(self) -> None:
+        self.send_disconnect_notice()
+        self.auth_confirmed = False
+        with self._sock_lock:
+            if self._sock is not None:
+                try:
+                    self._sock.sendall(encode_ws_frame(0x08, b"", masked=True))
+                except OSError:
+                    pass
+                try:
+                    self._sock.close()
+                except OSError:
+                    pass
+                self._sock = None
+
+    def _send_ws(self, opcode: int, payload: bytes) -> bool:
+        with self._sock_lock:
+            if self._sock is None or not self.auth_confirmed:
+                return False
+            try:
+                self._sock.sendall(encode_ws_frame(opcode, payload, masked=True))
+                return True
+            except OSError:
+                self.auth_confirmed = False
+                return False
+
+    def send_heartbeat(self) -> bool:
+        if not self.auth_confirmed:
+            return False
+        now = time.monotonic()
+        self._hb_seq += 1
+        self._last_hb_monotonic = now
+        uptime_ms = int((now - self._start_monotonic) * 1000)
+        msg = json.dumps(
+            {
+                "type": "heartbeat",
+                "deviceCode": self.device_code,
+                "seq": self._hb_seq,
+                "uptimeMs": uptime_ms,
+            }
+        ).encode("utf-8")
+        return self._send_ws(0x01, msg)
+
+    def send_telemetry(self, telemetry: dict[str, Any]) -> bool:
+        if not self.auth_confirmed:
+            return False
+        body = dict(telemetry)
+        body.setdefault("type", "telemetry")
+        body["deviceCode"] = self.device_code
+        return self._send_ws(0x01, json.dumps(body).encode("utf-8"))
+
+    def send_samples(self, samples_6x8: np.ndarray) -> bool:
+        if not self.auth_confirmed:
+            return False
+        arr = np.asarray(samples_6x8, dtype="<f4")
+        if arr.shape != (6, 8):
+            raise ValueError(f"Expected (6, 8) array, got {arr.shape}")
+        frame = bytes([0xA5, 0xC2, 0x11, 0xD3]) + arr.tobytes() + bytes([0x5A])
+        return self._send_ws(0x02, frame)
+
+    def _send_ack(self, command_id: str, command: str, status: str, detail: str) -> None:
+        ack = json.dumps(
+            {
+                "type": "ack",
+                "commandId": command_id,
+                "deviceCode": self.device_code,
+                "command": command,
+                "status": status,
+                "detail": str(detail)[:64],
+                "ts": int((time.monotonic() - self._start_monotonic) * 1000),
+            }
+        ).encode("utf-8")
+        self._send_ws(0x01, ack)
+
+    def poll_once(self, timeout_s: float = 0.25) -> bool:
+        """Process one inbound frame (if ready), enforce idle timeout, and send periodic heartbeat."""
+        if not self.auth_confirmed or self._sock is None:
+            return False
+        now = time.monotonic()
+        if (now - self._last_rx_monotonic) * 1000.0 > self.rx_idle_timeout_ms:
+            self.close()
+            return False
+        if (now - self._last_hb_monotonic) * 1000.0 >= self.heartbeat_ms:
+            self.send_heartbeat()
+
+        self._sock.settimeout(timeout_s)
+        try:
+            frame = recv_ws_frame(self._sock)
+        except TimeoutError:
+            return True
+        except (OSError, ValueError):
+            self.close()
+            return False
+
+        if frame is None:
+            self.close()
+            return False
+
+        opcode, payload = frame
+        if opcode == 0x08:
+            self.close()
+            return False
+        if opcode == 0x09:
+            self._last_rx_monotonic = time.monotonic()
+            self._send_ws(0x0A, payload)
+            return True
+        if opcode == 0x0A:
+            self._last_rx_monotonic = time.monotonic()
+            return True
+        if opcode == 0x01:
+            self._last_rx_monotonic = time.monotonic()
+            if not payload:
+                return True
+            text = payload.decode("utf-8", errors="replace").strip()
+            if text.startswith("{"):
+                try:
+                    parsed = json.loads(text)
+                except json.JSONDecodeError:
+                    return True
+                if not isinstance(parsed, dict):
+                    return True
+                msg_type = parsed.get("type")
+                if msg_type in ("heartbeat_ack", "pong", "ack"):
+                    return True
+                if msg_type == "cmd" or "command" in parsed:
+                    cmd_id = str(parsed.get("commandId") or "")
+                    cmd_code = str(parsed.get("deviceCode") or "")
+                    cmd_text = str(parsed.get("command") or "").strip()
+                    if cmd_code and cmd_code.upper() != self.device_code.upper():
+                        self._send_ack(cmd_id, cmd_text, "FAILED", "DEVICE_IDENTITY_MISMATCH")
+                        return True
+                    if not cmd_text:
+                        self._send_ack(cmd_id, cmd_text, "FAILED", "EMPTY_COMMAND")
+                        return True
+                    if cmd_id:
+                        for prev_id, prev_cmd, prev_status, prev_detail in self._cmd_history:
+                            if prev_id == cmd_id and (cmd_text in NON_IDEMPOTENT_COMMANDS or prev_cmd == cmd_text):
+                                self._send_ack(cmd_id, cmd_text, prev_status, prev_detail)
+                                return True
+                    if self._on_command is not None:
+                        ok, detail = self._on_command(cmd_text)
+                    else:
+                        ok, detail = True, "OK"
+                    status = "ACKNOWLEDGED" if ok else "FAILED"
+                    if cmd_id:
+                        self._cmd_history.append((cmd_id, cmd_text, status, detail))
+                    self._send_ack(cmd_id, cmd_text, status, detail)
+        return True
+
+
 class HardwareWsServer:
-    """Lightweight RFC 6455 WebSocket server receiving ESP32 v3 EEG binary + JSON telemetry."""
+    """Lightweight RFC 6455 WebSocket server receiving ESP32 v3 EEG binary, JSON telemetry, auth & heartbeat."""
 
     def __init__(
         self,
@@ -332,12 +696,22 @@ class HardwareWsServer:
         path: str = "/ws/hardware",
         on_samples: Callable[[np.ndarray], None] | None = None,
         on_telemetry: Callable[[dict[str, Any]], None] | None = None,
+        on_ack: Callable[[dict[str, Any]], None] | None = None,
+        on_heartbeat: Callable[[dict[str, Any]], None] | None = None,
+        expected_device_code: str | None = None,
+        expected_device_key: str | None = None,
+        require_auth: bool = False,
     ) -> None:
         self.host = host
         self.port = int(port)
         self.path = path if path.startswith("/") else f"/{path}"
         self._on_samples = on_samples
         self._on_telemetry = on_telemetry
+        self._on_ack = on_ack
+        self._on_heartbeat = on_heartbeat
+        self.expected_device_code = expected_device_code
+        self._expected_device_key = expected_device_key
+        self.require_auth = require_auth
 
         self._srv_sock: socket.socket | None = None
         self._client_sock: socket.socket | None = None
@@ -347,7 +721,12 @@ class HardwareWsServer:
 
         self.bound_port: int = self.port
         self.connected_device_id: str | None = None
+        self.connected_device_code: str | None = None
+        self.client_auth_confirmed: bool = False
         self.latest_telemetry: dict[str, Any] | None = None
+        self.latest_heartbeat: dict[str, Any] | None = None
+        self.latest_ack: dict[str, Any] | None = None
+        self.received_acks: list[dict[str, Any]] = []
         self.frames_received: int = 0
         self.samples_received: int = 0
 
@@ -390,12 +769,29 @@ class HardwareWsServer:
             self._thread.join(timeout=2.0)
             self._thread = None
 
-    def send_command(self, ascii_cmd: str) -> bool:
-        """Send an ASCII command to the connected ESP32 via RFC 6455 Text frame (opcode 0x01)."""
+    def send_command(
+        self,
+        ascii_cmd: str,
+        command_id: str | None = None,
+        device_code: str | None = None,
+    ) -> bool:
+        """Send an ASCII command or structured DEP-2C JSON command envelope over RFC 6455 Text frame."""
         clean = ascii_cmd.strip()
         if not clean:
             return False
-        frame = encode_ws_frame(0x01, clean.encode("utf-8"), masked=False)
+        if command_id is not None:
+            payload_obj: dict[str, Any] = {
+                "type": "cmd",
+                "commandId": command_id,
+                "command": clean,
+            }
+            target_code = device_code or self.connected_device_code
+            if target_code:
+                payload_obj["deviceCode"] = target_code
+            wire_bytes = json.dumps(payload_obj).encode("utf-8")
+        else:
+            wire_bytes = clean.encode("utf-8")
+        frame = encode_ws_frame(0x01, wire_bytes, masked=False)
         with self._client_lock:
             if self._client_sock is None:
                 return False
@@ -435,11 +831,40 @@ class HardwareWsServer:
                 raise ValueError("HTTP upgrade header too large")
         return bytes(buf)
 
+    def _verify_auth_pair(self, device_code: str | None, device_key: str | None) -> tuple[bool, str]:
+        env_code, env_key = get_env_device_credentials()
+        exp_code_raw = self.expected_device_code if self.expected_device_code is not None else env_code
+        exp_code = exp_code_raw.strip().upper() if isinstance(exp_code_raw, str) else ""
+        exp_key = self._expected_device_key if self._expected_device_key is not None else env_key
+
+        if self.require_auth and (not exp_code or not exp_key):
+            return False, "AUTH_NOT_CONFIGURED"
+
+        norm_code = device_code.strip().upper() if isinstance(device_code, str) else ""
+        if not norm_code or not DEVICE_CODE_RE.fullmatch(norm_code):
+            return False, "INVALID_DEVICE_CODE"
+        if not device_key:
+            return False, "MISSING_DEVICE_KEY"
+
+        if exp_code and norm_code != exp_code:
+            return False, "DEVICE_IDENTITY_MISMATCH"
+        if exp_key and not hmac.compare_digest(device_key, exp_key):
+            return False, "INVALID_DEVICE_KEY"
+        return True, "OK"
+
     def _handle_client(self, conn: socket.socket) -> None:
         try:
             raw_hdr = self._read_http_headers(conn)
             if b"\r\n\r\n" not in raw_hdr:
                 return
+            first_line = raw_hdr.split(b"\r\n", 1)[0].decode("iso-8859-1", errors="replace")
+            req_parts = first_line.split(" ")
+            if len(req_parts) >= 2:
+                try:
+                    sanitize_ws_url_or_path(req_parts[1])
+                except ValueError:
+                    conn.sendall(b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\n\r\n")
+                    return
             req_path, headers = parse_ws_upgrade_request(raw_hdr)
             if self.path and req_path != self.path:
                 conn.sendall(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n")
@@ -449,8 +874,19 @@ class HardwareWsServer:
                 conn.sendall(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n")
                 return
 
+            hdr_code_raw = headers.get("x-device-code")
+            hdr_code = hdr_code_raw.strip().upper() if isinstance(hdr_code_raw, str) and hdr_code_raw.strip() else None
+            hdr_key = headers.get("x-device-key")
+            if self.require_auth:
+                ok_hdr, _ = self._verify_auth_pair(hdr_code, hdr_key)
+                if not ok_hdr:
+                    conn.sendall(b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\n\r\n")
+                    return
+
             conn.sendall(build_ws_handshake_response(ws_key))
-            self.connected_device_id = headers.get("x-device-id", "unknown")
+            self.connected_device_code = hdr_code
+            self.connected_device_id = hdr_code or headers.get("x-device-id") or None
+            self.client_auth_confirmed = False
             with self._client_lock:
                 self._client_sock = conn
 
@@ -477,16 +913,53 @@ class HardwareWsServer:
                     except OSError:
                         pass
                     continue
-                if opcode == 0x01 and payload:  # Text telemetry JSON
+                if opcode == 0x0A:  # Pong
+                    continue
+                if opcode == 0x01 and payload:  # Text JSON frame
                     try:
                         parsed = json.loads(payload.decode("utf-8", errors="replace"))
-                        if isinstance(parsed, dict):
-                            self.latest_telemetry = parsed
-                            if self._on_telemetry is not None:
-                                self._on_telemetry(parsed)
+                        if not isinstance(parsed, dict):
+                            continue
+                        msg_type = parsed.get("type")
+                        if msg_type == "auth":
+                            auth_code = str(parsed.get("deviceCode") or "").strip().upper()
+                            auth_key = str(parsed.get("deviceKey") or "")
+                            ok_auth, reason = self._verify_auth_pair(auth_code, auth_key)
+                            if ok_auth and hdr_code and auth_code != hdr_code:
+                                ok_auth, reason = False, "DEVICE_IDENTITY_MISMATCH"
+                            resp = {"type": "auth_result", "ok": ok_auth, "deviceCode": auth_code}
+                            if not ok_auth:
+                                resp["error"] = reason
+                            conn.sendall(encode_ws_frame(0x01, json.dumps(resp).encode("utf-8"), masked=False))
+                            if ok_auth:
+                                self.client_auth_confirmed = True
+                                self.connected_device_code = auth_code
+                                self.connected_device_id = auth_code
+                            else:
+                                conn.sendall(encode_ws_frame(0x08, b"", masked=False))
+                                break
+                            continue
+                        if self.require_auth and not self.client_auth_confirmed:
+                            continue
+                        if msg_type == "heartbeat":
+                            self.latest_heartbeat = parsed
+                            if self._on_heartbeat is not None:
+                                self._on_heartbeat(parsed)
+                            continue
+                        if msg_type == "ack":
+                            self.latest_ack = parsed
+                            self.received_acks.append(parsed)
+                            if self._on_ack is not None:
+                                self._on_ack(parsed)
+                            continue
+                        self.latest_telemetry = parsed
+                        if self._on_telemetry is not None:
+                            self._on_telemetry(parsed)
                     except json.JSONDecodeError:
                         continue
                 elif opcode == 0x02 and payload:  # Binary 0xA5..0x5A EEG stream
+                    if self.require_auth and not self.client_auth_confirmed:
+                        continue
                     for addr, eeg_payload in parser.feed(payload):
                         if addr == 0x11 and len(eeg_payload) >= 32:
                             block = decode_eeg_payload(eeg_payload)

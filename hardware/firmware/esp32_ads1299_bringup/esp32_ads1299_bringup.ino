@@ -565,9 +565,10 @@ static void sendWifiHeartbeat() {
   if (!wifiOn && !bleOn) return;
   const PowerStatus &pwr = g_power.status();
   const EdgeAiReport &ai = g_edgeAi.report();
-  char buf[480];
+  char buf[560];
   snprintf(buf, sizeof(buf),
-           "{\"type\":\"telemetry\",\"fw\":\"V3.0.0\",\"ble_id\":\"%s\",\"mode\":\"%s\",\"rate_sps\":%u,\"pga\":%u,\"sps\":%.1f,\"sd_rec\":%s,\"markers\":%lu,\"usb_only\":%s,\"vbat_mv\":%u,\"bat_pct\":%u,\"loff_p\":%lu,\"ai_state\":\"%s\",\"ai_rf_prob\":%.4f,\"ai_lr_prob\":%.4f,\"ai_bsi\":%.4f,\"ai_dar\":%.2f,\"ai_usable_ch\":%u,\"ble_mode\":\"%s\",\"ble_burst\":%s,\"low_power\":%s}",
+           "{\"type\":\"telemetry\",\"fw\":\"V3.0.0\",\"deviceCode\":\"%s\",\"ble_id\":\"%s\",\"mode\":\"%s\",\"rate_sps\":%u,\"pga\":%u,\"sps\":%.1f,\"sd_rec\":%s,\"markers\":%lu,\"usb_only\":%s,\"vbat_mv\":%u,\"bat_pct\":%u,\"loff_p\":%lu,\"ai_state\":\"%s\",\"ai_rf_prob\":%.4f,\"ai_lr_prob\":%.4f,\"ai_bsi\":%.4f,\"ai_dar\":%.2f,\"ai_usable_ch\":%u,\"ble_mode\":\"%s\",\"ble_burst\":%s,\"low_power\":%s}",
+           g_wifi.deviceCode().c_str(),
            g_ble.deviceId(),
            Ads1299Driver::inputModeShortName(g_ads.mode()),
            g_ads.sampleRate(),
@@ -1085,11 +1086,14 @@ static void onBridgeSdCmd(uint8_t cmd) {
   }
 }
 
-static void onBridgeExtendedCmd(const String &cmd) {
+static bool onBridgeExtendedCmdResult(const String &cmd, String &outDetail) {
+  outDetail = "OK";
   if (cmd == "AI" || cmd == "ai") {
     if (!g_bridge.isBinaryStreaming()) printEdgeAiJson();
+    return true;
   } else if (cmd == "PWR" || cmd == "pwr") {
     if (!g_bridge.isBinaryStreaming()) printPowerJson();
+    return true;
   } else if (cmd == "RECOVER") {
     pauseAdsTask();
     g_adsOk = g_ads.recoverHardware();
@@ -1099,6 +1103,8 @@ static void onBridgeExtendedCmd(const String &cmd) {
                     g_adsOk ? "true" : "false",
                     (unsigned long)g_ads.recoveryCount());
     }
+    outDetail = g_adsOk ? "ADS_RECOVERED" : "ADS_RECOVER_FAILED";
+    return g_adsOk;
   } else if (cmd.startsWith("RATE ")) {
     int sps = cmd.substring(5).toInt();
     int rIdx = (sps == 250) ? 0 : (sps == 500) ? 1 : (sps == 1000) ? 2 : (sps == 2000) ? 3 : (sps == 4000) ? 4 : -1;
@@ -1106,7 +1112,10 @@ static void onBridgeExtendedCmd(const String &cmd) {
       AdsSettings next = g_ads.settings();
       next.rateIdx = static_cast<uint8_t>(rIdx);
       applyRuntimeSettings(next);
+      return true;
     }
+    outDetail = "INVALID_RATE";
+    return false;
   } else if (cmd.startsWith("GAIN ")) {
     int pga = cmd.substring(5).toInt();
     int pIdx = (pga == 1) ? 0 : (pga == 2) ? 1 : (pga == 4) ? 2 : (pga == 6) ? 3 : (pga == 8) ? 4 : (pga == 12) ? 5 : (pga == 24) ? 6 : -1;
@@ -1114,42 +1123,55 @@ static void onBridgeExtendedCmd(const String &cmd) {
       AdsSettings next = g_ads.settings();
       next.pgaIdx = static_cast<uint8_t>(pIdx);
       applyRuntimeSettings(next);
+      return true;
     }
+    outDetail = "INVALID_GAIN";
+    return false;
   } else if (cmd.startsWith("LOFF ")) {
     AdsSettings next = g_ads.settings();
     next.loffEnable = (cmd.substring(5).toInt() != 0);
     applyRuntimeSettings(next);
+    return true;
   } else if (cmd.startsWith("BIAS ")) {
     AdsSettings next = g_ads.settings();
     next.biasAllCh = (cmd.substring(5).toInt() != 0);
     applyRuntimeSettings(next);
+    return true;
   } else if (cmd.startsWith("CH_MASK ")) {
     uint8_t mask = static_cast<uint8_t>(strtoul(cmd.substring(8).c_str(), nullptr, 0) & 0xFF);
     if (mask != 0) {
       AdsSettings next = g_ads.settings();
       next.chEnableMask = mask;
       applyRuntimeSettings(next);
+      return true;
     }
+    outDetail = "INVALID_CH_MASK";
+    return false;
   } else if (cmd == "CFG_SAVE") {
     saveUserPrefs();
     if (!g_bridge.isBinaryStreaming()) Serial.println("{\"cfg_saved\":true}");
+    return true;
   } else if (cmd == "CFG_LOAD") {
     AdsSettings loaded = g_ads.settings();
     if (loadUserPrefs(loaded)) {
       applyRuntimeSettings(loaded);
+      return true;
     }
+    outDetail = "NO_SAVED_CFG";
+    return false;
   } else if (cmd == "CFG_RESET") {
     g_prefs.begin("holter_cfg", false);
     g_prefs.clear();
     g_prefs.end();
     if (!g_bridge.isBinaryStreaming()) Serial.println("{\"cfg_reset\":true}");
+    return true;
   } else if (cmd.startsWith("WIFI_SET ")) {
-    // Cú pháp: WIFI_SET <ssid>|<pass>|<host>|<port>|<path>
+    // Cú pháp: WIFI_SET <ssid>|<pass>|<host>|<port>|<path>[|<device_code>[|<device_key>[|<heartbeat_ms>[|<idle_timeout_ms>]]]]
     String body = cmd.substring(9);
-    String parts[5];
+    String parts[9];
     int partIdx = 0;
     int startPos = 0;
-    while (partIdx < 4) {
+    while (partIdx < 8) {
       int sep = body.indexOf('|', startPos);
       if (sep < 0) break;
       parts[partIdx++] = body.substring(startPos, sep);
@@ -1157,46 +1179,94 @@ static void onBridgeExtendedCmd(const String &cmd) {
     }
     parts[partIdx++] = body.substring(startPos);
 
-    if (parts[0].length() > 0) {
+    bool hasSsid = parts[0].length() > 0;
+    bool hasAuthUpdate = (partIdx >= 6);
+    if (!hasSsid && !(hasAuthUpdate && g_wifi.ssid().length() > 0)) {
+      if (!g_bridge.isBinaryStreaming()) {
+        Serial.println("{\"wifi_cfg\":0,\"error\":\"MISSING_SSID\"}");
+      }
+      outDetail = "MISSING_SSID";
+      return false;
+    }
+
+    if (hasSsid) {
       String ssid = parts[0];
       String pass = (partIdx >= 2) ? parts[1] : "";
-      String host = (partIdx >= 3 && parts[2].length() > 0) ? parts[2] : "192.168.1.100";
-      uint16_t port = (partIdx >= 4 && parts[3].toInt() > 0) ? static_cast<uint16_t>(parts[3].toInt()) : 4000;
-      String path = (partIdx >= 5 && parts[4].length() > 0) ? parts[4] : "/ws/hardware";
+      String host = (partIdx >= 3 && parts[2].length() > 0) ? parts[2] : g_wifi.host();
+      uint16_t port = (partIdx >= 4 && parts[3].toInt() > 0) ? static_cast<uint16_t>(parts[3].toInt()) : g_wifi.port();
+      String path = (partIdx >= 5 && parts[4].length() > 0) ? parts[4] : g_wifi.path();
       g_wifi.configure(ssid, pass, host, port, path);
-      if (!g_bridge.isBinaryStreaming()) {
-        Serial.printf("{\"wifi_cfg\":1,\"ssid\":\"%s\",\"host\":\"%s\",\"port\":%u,\"path\":\"%s\"}\n",
-                      ssid.c_str(), host.c_str(), port, path.c_str());
+    }
+
+    if (hasAuthUpdate) {
+      bool updateCode = (partIdx >= 6 && parts[5].length() > 0);
+      bool updateKey = (partIdx >= 7 && parts[6].length() > 0);
+      uint32_t hbMs = (partIdx >= 8 && parts[7].toInt() > 0) ? static_cast<uint32_t>(parts[7].toInt()) : 0;
+      uint32_t idleMs = (partIdx >= 9 && parts[8].toInt() > 0) ? static_cast<uint32_t>(parts[8].toInt()) : 0;
+      if (!g_wifi.configureAuthAndTiming(parts[5], updateCode, (partIdx >= 7) ? parts[6] : "", updateKey, hbMs, idleMs)) {
+        if (!g_bridge.isBinaryStreaming()) {
+          Serial.println("{\"wifi_cfg\":0,\"error\":\"INVALID_DEVICE_AUTH\"}");
+        }
+        outDetail = "INVALID_DEVICE_AUTH";
+        return false;
       }
     }
+
+    if (!g_bridge.isBinaryStreaming()) {
+      Serial.printf("{\"wifi_cfg\":1,\"ssid\":\"%s\",\"host\":\"%s\",\"port\":%u,\"path\":\"%s\",\"device_code\":\"%s\",\"configured\":%s,\"heartbeat_ms\":%lu,\"idle_timeout_ms\":%lu}\n",
+                    g_wifi.ssid().c_str(),
+                    g_wifi.host().c_str(),
+                    g_wifi.port(),
+                    g_wifi.path().c_str(),
+                    g_wifi.deviceCode().c_str(),
+                    g_wifi.isAuthConfigured() ? "true" : "false",
+                    static_cast<unsigned long>(g_wifi.heartbeatMs()),
+                    static_cast<unsigned long>(g_wifi.rxIdleTimeoutMs()));
+    }
+    return true;
   } else if (cmd == "WIFI_ON") {
     bool ok = g_wifi.setEnabled(true);
     if (!g_bridge.isBinaryStreaming()) {
-      Serial.printf("{\"wifi_en\":%s,\"state\":\"%s\"}\n",
-                    ok ? "true" : "false", WifiWsLink::stateName(g_wifi.state()));
+      Serial.printf("{\"wifi_en\":%s,\"state\":\"%s\",\"configured\":%s,\"auth_status\":\"%s\"}\n",
+                    ok ? "true" : "false",
+                    WifiWsLink::stateName(g_wifi.state()),
+                    g_wifi.isAuthConfigured() ? "true" : "false",
+                    g_wifi.isAuthConfigured() ? "OK" : "AUTH_NOT_CONFIGURED");
     }
+    outDetail = ok ? "WIFI_ON" : "NO_WIFI_SSID";
+    return ok;
   } else if (cmd == "WIFI_OFF") {
     g_wifi.setEnabled(false);
     if (!g_bridge.isBinaryStreaming()) Serial.println("{\"wifi_en\":false,\"state\":\"OFF\"}");
+    return true;
   } else if (cmd == "WIFI_STATUS") {
     if (!g_bridge.isBinaryStreaming()) {
       String ip = g_wifi.ipString();
-      Serial.printf("{\"wifi\":1,\"state\":\"%s\",\"ip\":\"%s\",\"ssid\":\"%s\",\"host\":\"%s\",\"port\":%u,\"path\":\"%s\"}\n",
+      Serial.printf("{\"wifi\":1,\"state\":\"%s\",\"ip\":\"%s\",\"ssid\":\"%s\",\"host\":\"%s\",\"port\":%u,\"path\":\"%s\",\"device_code\":\"%s\",\"configured\":%s,\"auth_confirmed\":%s,\"heartbeat_ms\":%lu,\"idle_timeout_ms\":%lu,\"auth_status\":\"%s\"}\n",
                     WifiWsLink::stateName(g_wifi.state()),
                     ip.c_str(),
                     g_wifi.ssid().c_str(),
                     g_wifi.host().c_str(),
                     g_wifi.port(),
-                    g_wifi.path().c_str());
+                    g_wifi.path().c_str(),
+                    g_wifi.deviceCode().c_str(),
+                    g_wifi.isAuthConfigured() ? "true" : "false",
+                    g_wifi.isAuthConfirmed() ? "true" : "false",
+                    static_cast<unsigned long>(g_wifi.heartbeatMs()),
+                    static_cast<unsigned long>(g_wifi.rxIdleTimeoutMs()),
+                    g_wifi.isAuthConfigured() ? "OK" : "AUTH_NOT_CONFIGURED");
     }
+    return true;
   } else if (cmd == "BLE_ON") {
     g_ble.setEnabled(true);
     if (!g_bridge.isBinaryStreaming()) {
       Serial.printf("{\"ble\":1,\"state\":\"%s\"}\n", g_ble.stateName());
     }
+    return true;
   } else if (cmd == "BLE_OFF") {
     g_ble.setEnabled(false);
     if (!g_bridge.isBinaryStreaming()) Serial.println("{\"ble\":0,\"state\":\"OFF\"}");
+    return true;
   } else if (cmd == "BLE_STATUS") {
     if (!g_bridge.isBinaryStreaming()) {
       Serial.printf("{\"ble\":1,\"ble_id\":\"%s\",\"enabled\":%s,\"connected\":%s,\"state\":\"%s\",\"mode\":\"%s\",\"burst\":%s}\n",
@@ -1207,21 +1277,27 @@ static void onBridgeExtendedCmd(const String &cmd) {
                     g_ble.streamModeName(),
                     g_ble.isBurstActive() ? "true" : "false");
     }
+    return true;
   } else if (cmd == "BLE_MODE_AUTO") {
     g_ble.setStreamMode(BLE_MODE_AUTO);
     sendWifiHeartbeat();
+    return true;
   } else if (cmd == "BLE_MODE_REALTIME") {
     wakeFromLowPower("BLE_CMD");
     g_ble.setStreamMode(BLE_MODE_REALTIME);
     sendWifiHeartbeat();
+    return true;
   } else if (cmd == "BLE_BURST") {
     wakeFromLowPower("BLE_CMD");
     g_ble.triggerAlertBurst(7000);
     sendWifiHeartbeat();
+    return true;
   } else if (cmd == "POWER_SLEEP") {
     enterLowPowerMode();
+    return true;
   } else if (cmd == "POWER_WAKE") {
     wakeFromLowPower("CMD");
+    return true;
   } else if (cmd == "POWER_STATUS") {
     if (!g_bridge.isBinaryStreaming()) {
       Serial.printf("{\"pwr\":1,\"low_power\":%s,\"cpu_mhz\":%u,\"tft_sleep\":%s,\"ble_mode\":\"%s\"}\n",
@@ -1230,11 +1306,32 @@ static void onBridgeExtendedCmd(const String &cmd) {
                     g_tft.isSleeping() ? "true" : "false",
                     g_ble.streamModeName());
     }
+    return true;
   }
+  outDetail = "UNKNOWN_COMMAND";
+  return false;
+}
+
+static void onBridgeExtendedCmd(const String &cmd) {
+  String detail;
+  (void)onBridgeExtendedCmdResult(cmd, detail);
 }
 
 static void onWifiRemoteCommand(const String &cmdLine) {
   g_bridge.processExternalCommand(cmdLine, g_ads.settings());
+}
+
+static bool onWifiRemoteCommandWithAck(const String &cmdLine, String &outDetail) {
+  bool ok = g_bridge.processExternalCommandWithResult(cmdLine, g_ads.settings(), outDetail);
+  if (ok && cmdLine == "REC_START" && !g_sd.isRecording()) {
+    outDetail = "SD_REC_FAILED";
+    return false;
+  }
+  if (ok && cmdLine == "SD_INIT" && !g_sd.isMounted()) {
+    outDetail = "SD_MOUNT_FAILED";
+    return false;
+  }
+  return ok;
 }
 
 void setup() {
@@ -1263,7 +1360,7 @@ void setup() {
   g_sd.mount(); // Thử mount 1 lần; không có thẻ vẫn tiếp tục an toàn
 
   g_power.begin();
-  g_wifi.begin(onWifiRemoteCommand);
+  g_wifi.begin(onWifiRemoteCommand, onWifiRemoteCommandWithAck);
   g_ble.begin(onWifiRemoteCommand, true);
 
   PcBridge::Callbacks cb{};
@@ -1275,6 +1372,7 @@ void setup() {
   cb.onTriggerMarker = triggerEventMarker;
   cb.onSdCommand = onBridgeSdCmd;
   cb.onExtendedCommand = onBridgeExtendedCmd;
+  cb.onExtendedCommandResult = onBridgeExtendedCmdResult;
   g_bridge.setCallbacks(cb);
 
   xTaskCreatePinnedToCore(

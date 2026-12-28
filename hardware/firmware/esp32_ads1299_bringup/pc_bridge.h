@@ -11,11 +11,14 @@
 //    R, I, O, M0..M3, MKR, SD_INIT, REC_START, REC_STOP, SD_LIST, AI, PWR,
 //    RATE <sps>, GAIN <pga>, LOFF <0|1>, BIAS <0|1>, CH_MASK <hex>,
 //    CFG_SAVE, CFG_LOAD, CFG_RESET, RECOVER,
-//    WIFI_SET <ssid>|<pass>|<host>|<port>|<path>, WIFI_ON, WIFI_OFF, WIFI_STATUS
+//    WIFI_SET <ssid>|<pass>|<host>|<port>|<path>[|<device_code>|<device_key>|<hb_ms>|<idle_ms>],
+//    WIFI_ON, WIFI_OFF, WIFI_STATUS
 // ============================================================================
 
 class PcBridge {
 public:
+  static constexpr size_t MAX_ASCII_LINE_LEN = 384;
+
   struct Callbacks {
     void (*onRunPost)() = nullptr;
     void (*onPrintInfo)() = nullptr;
@@ -25,6 +28,7 @@ public:
     void (*onTriggerMarker)() = nullptr;
     void (*onSdCommand)(uint8_t cmd) = nullptr; // 0=init, 1=rec_start, 2=rec_stop, 3=list
     void (*onExtendedCommand)(const String &cmdLine) = nullptr;
+    bool (*onExtendedCommandResult)(const String &cmdLine, String &outDetail) = nullptr;
   };
 
   void setCallbacks(const Callbacks &cb) { cb_ = cb; }
@@ -76,11 +80,18 @@ public:
   }
 
   void processExternalCommand(const String &cmdLine, const AdsSettings &curSettings) {
+    String detail;
+    (void)processExternalCommandWithResult(cmdLine, curSettings, detail);
+  }
+
+  bool processExternalCommandWithResult(const String &cmdLine, const AdsSettings &curSettings, String &outDetail) {
     String clean = cmdLine;
     clean.trim();
-    if (clean.length() > 0) {
-      handleAsciiCommand(clean, curSettings);
+    if (clean.length() == 0) {
+      outDetail = "EMPTY_COMMAND";
+      return false;
     }
+    return handleAsciiCommandWithResult(clean, curSettings, outDetail);
   }
 
   void pollSerial(const AdsSettings &curSettings) {
@@ -121,18 +132,32 @@ public:
         bin_buf_[bin_pos_++] = b;
         bin_last_byte_ms_ = millis();
         ascii_line_ = "";
+        ascii_overflow_ = false;
         continue;
       }
 
       if (b == '\r') continue;
       if (b == '\n') {
+        if (ascii_overflow_) {
+          ascii_line_ = "";
+          ascii_overflow_ = false;
+          if (!bin_stream_active_) {
+            Serial.println("{\"error\":\"SERIAL_LINE_TOO_LONG\"}");
+          }
+          continue;
+        }
         ascii_line_.trim();
         if (ascii_line_.length() > 0) {
-          handleAsciiCommand(ascii_line_, curSettings);
+          String detail;
+          (void)handleAsciiCommandWithResult(ascii_line_, curSettings, detail);
         }
         ascii_line_ = "";
-      } else if (b >= 0x20 && b <= 0x7E && ascii_line_.length() < 160) {
-        ascii_line_ += static_cast<char>(b);
+      } else if (b >= 0x20 && b <= 0x7E) {
+        if (ascii_line_.length() < MAX_ASCII_LINE_LEN) {
+          ascii_line_ += static_cast<char>(b);
+        } else {
+          ascii_overflow_ = true;
+        }
       }
     }
   }
@@ -149,6 +174,7 @@ private:
   uint8_t bin_expected_len_ = 0;
   uint32_t bin_last_byte_ms_ = 0;
   String ascii_line_;
+  bool ascii_overflow_ = false;
 
   static AdsInputMode mapVendorInputIdx(uint8_t vIdx) {
     if (vIdx == 0) return ADS_IN_EEG_SRB1;
@@ -211,42 +237,66 @@ private:
     }
   }
 
-  void handleAsciiCommand(const String &cmd, const AdsSettings &cur) {
+  bool handleAsciiCommandWithResult(const String &cmd, const AdsSettings &cur, String &outDetail) {
+    outDetail = "OK";
     if (cmd == "R" || cmd == "r") {
       setBinaryStreaming(false);
       if (cb_.onRunPost) cb_.onRunPost();
+      outDetail = "POST_DONE";
+      return true;
     } else if (cmd == "I" || cmd == "i") {
       if (!bin_stream_active_ && cb_.onPrintInfo) cb_.onPrintInfo();
+      return true;
     } else if (cmd == "O" || cmd == "o") {
       if (cb_.onCycleTftPreset) cb_.onCycleTftPreset();
+      return true;
     } else if (cmd == "M0") {
       if (cb_.onApplyParams) cb_.onApplyParams(cur.rateIdx, cur.pgaIdx, ADS_IN_EEG_SRB1);
+      return true;
     } else if (cmd == "M1") {
       if (cb_.onApplyParams) cb_.onApplyParams(cur.rateIdx, cur.pgaIdx, ADS_IN_SHORT_NOISE);
+      return true;
     } else if (cmd == "M2") {
       if (cb_.onApplyParams) cb_.onApplyParams(cur.rateIdx, cur.pgaIdx, ADS_IN_TEST_SIGNAL);
+      return true;
     } else if (cmd == "M3") {
       if (cb_.onApplyParams) cb_.onApplyParams(cur.rateIdx, cur.pgaIdx, ADS_IN_EMG_DIFF);
+      return true;
     } else if (cmd == "MKR") {
       if (cb_.onTriggerMarker) cb_.onTriggerMarker();
+      outDetail = "MKR_TRIGGERED";
+      return true;
     } else if (cmd == "SD_INIT") {
       if (cb_.onSdCommand) cb_.onSdCommand(0);
+      return true;
     } else if (cmd == "REC_START") {
       if (cb_.onSdCommand) cb_.onSdCommand(1);
+      outDetail = "REC_START";
+      return true;
     } else if (cmd == "REC_STOP") {
       if (cb_.onSdCommand) cb_.onSdCommand(2);
+      outDetail = "REC_STOP";
+      return true;
     } else if (cmd == "SD_LIST") {
       if (!bin_stream_active_ && cb_.onSdCommand) cb_.onSdCommand(3);
+      return true;
     } else if (cmd == "B460800") {
       Serial.println("{\"baud\":460800}");
       Serial.flush();
       Serial.updateBaudRate(460800);
+      return true;
     } else if (cmd == "B921600") {
       Serial.println("{\"baud\":921600}");
       Serial.flush();
       Serial.updateBaudRate(921600);
+      return true;
+    } else if (cb_.onExtendedCommandResult) {
+      return cb_.onExtendedCommandResult(cmd, outDetail);
     } else if (cb_.onExtendedCommand) {
       cb_.onExtendedCommand(cmd);
+      return true;
     }
+    outDetail = "UNKNOWN_COMMAND";
+    return false;
   }
 };
