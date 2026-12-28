@@ -40,8 +40,5 @@
   "devDependencies": {
     "concurrently": "^10.0.6",
     "playwright": "^1.64.1"
-  },
-  "dependencies": {
-    "node-red": "5.0.12"
   }
 }
