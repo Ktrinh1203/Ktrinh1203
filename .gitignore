@@ -8,6 +8,7 @@ coverage/
 .env.*
 !.env.example
 !.env.staging.example
+!node_red/.env.local.example
 
 # User uploaded files & private verification storage
 server/uploads/*

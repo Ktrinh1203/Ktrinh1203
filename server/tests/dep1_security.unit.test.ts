@@ -270,9 +270,11 @@ describe('DEP-1 No-PG Security Unit Suite', () => {
         NODE_ENV: 'development',
         NODERED_INGEST_SECRET: '',
       });
-      const resUnset = runNodeRedMiddleware(settingsUnset.httpNodeMiddleware, {});
-      expect(resUnset.statusCode).toBe(503);
-      expect(resUnset.next).not.toHaveBeenCalled();
+      withTempEnv({ NODERED_INGEST_SECRET: '' }, () => {
+        const resUnset = runNodeRedMiddleware(settingsUnset.httpNodeMiddleware, {});
+        expect(resUnset.statusCode).toBe(503);
+        expect(resUnset.next).not.toHaveBeenCalled();
+      });
 
       const validSecret = 'strong-test-nodered-ingest-secret';
       const settingsSet = loadNodeRedSettings({

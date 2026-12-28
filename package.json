@@ -9,13 +9,19 @@
     "mobile"
   ],
   "scripts": {
-    "dev": "concurrently -n \"db,api,ui\" -c \"blue,green,magenta\" \"npm run db:start\" \"npm run dev:server\" \"npm run dev:client\"",
-    "dev:all": "concurrently -n \"db,api,web,mobile\" -c \"blue,green,magenta,cyan\" \"npm run db:start\" \"npm run dev:server\" \"npm run dev:client\" \"npm run dev:mobile\"",
+    "dev": "npm run nodered:bootstrap && concurrently -k -n db,api,ui,nr -c blue,green,cyan,magenta \"npm run db:start -w server\" \"npm run dev -w server\" \"npm run dev -w client\" \"npm run dev:nodered\"",
+    "dev:all": "npm run nodered:bootstrap && concurrently -k -n db,api,ui,nr,mob -c blue,green,cyan,magenta,yellow \"npm run db:start -w server\" \"npm run dev -w server\" \"npm run dev -w client\" \"npm run dev:nodered\" \"npm run dev:mobile\"",
     "db:start": "npm run db:start -w server",
     "db:seed": "npm run db:seed -w server",
     "dev:server": "npm run dev -w server",
     "dev:client": "npm run dev -w client",
     "dev:mobile": "npm run dev -w mobile",
+    "dev:nodered": "node node_red/scripts/run-isolated-nodered.mjs --mode start",
+    "nodered:bootstrap": "node node_red/scripts/bootstrap-nodered-env.mjs",
+    "nodered:install": "node node_red/scripts/run-isolated-nodered.mjs --mode install",
+    "nodered:start": "node node_red/scripts/run-isolated-nodered.mjs --mode start",
+    "nodered:health": "node node_red/scripts/run-isolated-nodered.mjs --mode health",
+    "nodered:test": "node --test node_red/tests/nodered_integration.test.mjs",
     "build": "npm run build -w server && npm run build -w client",
     "build:mobile": "npm run build -w mobile",
     "test": "npm run test -w server",
@@ -34,5 +40,8 @@
   "devDependencies": {
     "concurrently": "^10.0.6",
     "playwright": "^1.64.1"
+  },
+  "dependencies": {
+    "node-red": "5.0.12"
   }
 }

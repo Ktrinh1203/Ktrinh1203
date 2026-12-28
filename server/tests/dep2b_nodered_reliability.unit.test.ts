@@ -1231,9 +1231,11 @@ describe('DEP-2B Node-RED Reliability & Backend Alert Consistency Unit Suite (No
       expect(settingsUnset.uiHost).toBe('127.0.0.1');
       expect(settingsUnset.httpAdminRoot).toBe(false);
 
-      const res503 = runNodeRedMiddleware(settingsUnset.httpNodeMiddleware, {});
-      expect(res503.statusCode).toBe(503);
-      expect(res503.next).not.toHaveBeenCalled();
+      withTempEnv({ NODERED_INGEST_SECRET: '' }, () => {
+        const res503 = runNodeRedMiddleware(settingsUnset.httpNodeMiddleware, {});
+        expect(res503.statusCode).toBe(503);
+        expect(res503.next).not.toHaveBeenCalled();
+      });
 
       const validSecret = 'dep2b-regression-secret-12345';
       const settingsSet = loadNodeRedSettings({

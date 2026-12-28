@@ -85,12 +85,19 @@ def wait_for_port(
     return is_port_open(host, port)
 
 
-def http_get_json(url: str, timeout: float = 2.0) -> Tuple[int, Optional[Dict[str, object]]]:
+def http_get_json(
+    url: str,
+    timeout: float = 2.0,
+    headers: Optional[Dict[str, str]] = None,
+) -> Tuple[int, Optional[Dict[str, object]]]:
     """Perform a lightweight GET request returning (status_code, parsed_json_or_none)."""
+    req_headers = {"Accept": "text/html,application/json,*/*"}
+    if headers:
+        req_headers.update(headers)
     req = urllib.request.Request(
         url,
         method="GET",
-        headers={"Accept": "text/html,application/json,*/*"},
+        headers=req_headers,
     )
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         status = getattr(resp, "status", 200)
@@ -113,13 +120,64 @@ def resolve_tool(name: str) -> str:
 
 
 def find_nodered_cli() -> Optional[str]:
-    """Locate the Node-RED CLI executable across Windows (.cmd/.exe) and POSIX."""
+    """Locate Node-RED CLI executable or fall back to isolated Node-RED launcher."""
     candidates = ["node-red.cmd", "node-red.exe", "node-red"] if os.name == "nt" else ["node-red"]
     for candidate in candidates:
         found = shutil.which(candidate)
         if found:
             return found
+    isolated_launcher = NODERED_DIR / "scripts" / "run-isolated-nodered.mjs"
+    if isolated_launcher.exists():
+        return str(isolated_launcher)
     return None
+
+
+def _parse_env_vars_in_memory(env_path: Path) -> Dict[str, str]:
+    """Read key=value pairs from an env file into memory without logging values."""
+    parsed: Dict[str, str] = {}
+    if not env_path.exists():
+        return parsed
+    for raw_line in env_path.read_text(encoding="utf-8", errors="replace").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, val = line.split("=", 1)
+        key = key.strip()
+        val = val.strip()
+        if len(val) >= 2 and ((val[0] == '"' and val[-1] == '"') or (val[0] == "'" and val[-1] == "'")):
+            val = val[1:-1]
+        if key:
+            parsed[key] = val
+    return parsed
+
+
+def load_nodered_env_secrets(node_cmd: str) -> Dict[str, str]:
+    """Run Node-RED env bootstrap quietly and load secrets in memory (zero stdout leakage)."""
+    bootstrap_script = NODERED_DIR / "scripts" / "bootstrap-nodered-env.mjs"
+    if bootstrap_script.exists():
+        res = subprocess.run(
+            [node_cmd, str(bootstrap_script), "--quiet"],
+            cwd=str(ROOT_DIR),
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=15,
+            check=False,
+        )
+        if res.returncode != 0:
+            err_hint = (res.stderr or "").strip() or f"exit {res.returncode}"
+            print(f"[WARN] Node-RED env bootstrap failed ({err_hint}).", flush=True)
+            return {}
+
+    env_local_vars = _parse_env_vars_in_memory(NODERED_DIR / ".env.local")
+    secrets: Dict[str, str] = {}
+    for key in ("NODERED_INGEST_SECRET", "NODERED_CREDENTIAL_SECRET"):
+        val = (os.environ.get(key) or env_local_vars.get(key) or "").strip()
+        if val:
+            secrets[key] = val
+    return secrets
 
 
 def find_cloudflared_cli() -> Optional[str]:
@@ -448,9 +506,9 @@ def print_summary_banner(
     python_qeeg_active: bool,
     nodered_active: bool = False,
     tunnel_url: Optional[str] = None,
-    tunnel_enabled: bool = True,
+    tunnel_enabled: bool = False,
 ) -> None:
-    """Print URLs, engine routing status, public tunnel, and seeded demo account credentials."""
+    """Print URLs, engine routing status, public tunnel, and seeded demo account info."""
     engine_source = qeeg_payload.get("engineSource", "ts_dsp_fallback")
     categories = qeeg_payload.get(
         "categories",
@@ -465,7 +523,7 @@ def print_summary_banner(
     elif tunnel_enabled:
         print("  Public Web Access       : DANG TAO DUONG DAN... (Kiem tra log [tunnel])")
     else:
-        print("  Public Web Access       : DA TAT (--no-share)")
+        print("  Public Web Access       : DA TAT (mac dinh tat; dung --share de bat)")
     print(f"  Clinical Workstation    : http://127.0.0.1:{UI_PORT}/clinical-workstation")
     print(f"  Express API Health      : http://127.0.0.1:{API_PORT}/api/health")
     print(f"  Hardware Direct WS      : ws://127.0.0.1:{API_PORT}/ws/hardware")
@@ -480,12 +538,15 @@ def print_summary_banner(
         print("  Python qEEG Service     : NOT RUNNING (served via Express TS DSP fallback)")
     print(f"  Clinical Categories     : {', '.join(str(c) for c in categories)}")
     print("-" * 72)
-    print("  DEMO ACCOUNTS (Password for all: Password123)")
-    print("    - admin            : Ban Quan tri NeuroLink (Admin / Review Board)")
-    print("    - dr_minh          : BS. CKII Nguyen Van Minh (Verified Neurologist)")
-    print("    - prof_lan         : PGS. TS. Tran Mai Lan (Verified BCI Researcher)")
-    print("    - bs_noitru_khang  : BS. Noi tru Pham Minh Khang (Verified Resident Triage)")
-    print("    - hoa_health       : Le Thi Hoa (General User / Self-Service EEG)")
+    print("  DEMO ACCOUNTS (Seeded local dev accounts — password redacted from stdout; see server/prisma/seed.ts)")
+    if not tunnel_enabled:
+        print("    - admin            : Ban Quan tri NeuroLink (Admin / Review Board)")
+        print("    - dr_minh          : BS. CKII Nguyen Van Minh (Verified Neurologist)")
+        print("    - prof_lan         : PGS. TS. Tran Mai Lan (Verified BCI Researcher)")
+        print("    - bs_noitru_khang  : BS. Noi tru Pham Minh Khang (Verified Resident Triage)")
+        print("    - hoa_health       : Le Thi Hoa (General User / Self-Service EEG)")
+    else:
+        print("    [SECURITY] Public tunnel active (--share): demo account list hidden. Do NOT expose dev/demo data to untrusted users.")
     print("=" * 72)
     print("  Press Ctrl+C to shut down all managed processes cleanly.\n", flush=True)
 
@@ -535,9 +596,14 @@ def parse_args() -> argparse.Namespace:
         help="Skip Node-RED IoT Visual Gateway (:1880); direct Express WS (:4000) stays active.",
     )
     parser.add_argument(
+        "--share",
+        action="store_true",
+        help="Opt-in: expose local UI via Cloudflare/localtunnel (disabled by default).",
+    )
+    parser.add_argument(
         "--no-share",
         action="store_true",
-        help="Disable public Cloudflare/localtunnel sharing (enabled by default).",
+        help="Legacy flag (public Cloudflare/localtunnel sharing is already disabled by default).",
     )
     parser.add_argument(
         "--preflight",
@@ -550,6 +616,7 @@ def parse_args() -> argparse.Namespace:
 def main() -> int:
     configure_console_encoding()
     args = parse_args()
+    share_enabled = bool(args.share and not args.no_share)
 
     npm_cmd = resolve_tool("npm")
     npx_cmd = resolve_tool("npx")
@@ -636,6 +703,11 @@ def main() -> int:
                         pass
                     time.sleep(0.5)
 
+        # Bootstrap Node-RED shared/local secrets before Express starts so both share NODERED_INGEST_SECRET
+        nodered_secrets: Dict[str, str] = {}
+        if not args.no_nodered:
+            nodered_secrets = load_nodered_env_secrets(node_cmd)
+
         # (d) Express API (:4000) and Vite React UI (:5173)
         watched_critical: List[Tuple[str, subprocess.Popen[str]]] = []
         if is_port_open("127.0.0.1", API_PORT):
@@ -690,24 +762,35 @@ def main() -> int:
                     f"[node-red] Starting Node-RED IoT Gateway on 127.0.0.1:{NODERED_PORT}...",
                     flush=True,
                 )
-                nodered_proc = spawn_managed(
-                    "node-red",
-                    [
+                if nodered_cli.endswith("run-isolated-nodered.mjs"):
+                    nodered_cmd = [node_cmd, nodered_cli, "--mode", "start"]
+                else:
+                    nodered_cmd = [
                         nodered_cli,
                         "-u",
                         str(NODERED_DIR),
                         "-s",
                         str(nodered_settings),
                         "--no-telemetry",
-                    ],
+                    ]
+                nodered_extra_env = {
+                    "NODERED_PORT": str(NODERED_PORT),
+                    "NEUROLINK_API_URL": f"http://127.0.0.1:{API_PORT}",
+                    **nodered_secrets,
+                }
+                nodered_proc = spawn_managed(
+                    "node-red",
+                    nodered_cmd,
                     ROOT_DIR,
-                    extra_env={
-                        "NODERED_PORT": str(NODERED_PORT),
-                        "NEUROLINK_API_URL": f"http://127.0.0.1:{API_PORT}",
-                    },
+                    extra_env=nodered_extra_env,
                 )
                 managed_procs.append(("node-red", nodered_proc))
-                nr_deadline = time.monotonic() + 12.0
+                nr_poll_headers = (
+                    {"x-nodered-secret": nodered_secrets["NODERED_INGEST_SECRET"]}
+                    if "NODERED_INGEST_SECRET" in nodered_secrets
+                    else None
+                )
+                nr_deadline = time.monotonic() + 18.0
                 while time.monotonic() < nr_deadline and not stop_event.is_set():
                     if nodered_proc.poll() is not None:
                         print(
@@ -719,6 +802,7 @@ def main() -> int:
                         code, _ = http_get_json(
                             f"http://127.0.0.1:{NODERED_PORT}/gateway/status",
                             timeout=1.0,
+                            headers=nr_poll_headers,
                         )
                         if code == 200:
                             nodered_active = True
@@ -735,7 +819,7 @@ def main() -> int:
 
         # (f) Public Share Tunnel (Cloudflare Tunnel or localtunnel)
         tunnel_urls: List[str] = []
-        if not args.no_share:
+        if share_enabled:
             cf_cli = find_cloudflared_cli()
 
             def _on_tunnel_line(line: str) -> None:
@@ -789,7 +873,7 @@ def main() -> int:
         qeeg_payload = wait_for_unified_health(timeout_sec=60.0, watched_procs=watched_critical)
 
         # Brief wait if tunnel url is still registering with edge
-        if not args.no_share and not tunnel_urls:
+        if share_enabled and not tunnel_urls:
             t_wait_deadline = time.monotonic() + 4.0
             while time.monotonic() < t_wait_deadline and not tunnel_urls and not stop_event.is_set():
                 time.sleep(0.5)
@@ -800,7 +884,7 @@ def main() -> int:
             python_qeeg_active=python_qeeg_active,
             nodered_active=nodered_active,
             tunnel_url=active_tunnel_url,
-            tunnel_enabled=not args.no_share,
+            tunnel_enabled=share_enabled,
         )
 
         while not stop_event.is_set():
