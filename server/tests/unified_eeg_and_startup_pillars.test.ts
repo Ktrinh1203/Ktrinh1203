@@ -61,9 +61,11 @@ describe('Unified qEEG Workstation, Neural DB & 4 Startup Pillars', () => {
     expect(wsRes.headers['content-type']).toContain('text/html');
     const csp = String(wsRes.headers['content-security-policy'] ?? '');
     expect(csp).toContain('fonts.googleapis.com');
-    expect(csp).toContain('cdn.tailwindcss.com');
-    expect(csp).toContain('unpkg.com');
     expect(csp).toContain('cdnjs.cloudflare.com');
+    expect(csp).not.toContain("'unsafe-eval'");
+    expect(csp).not.toContain('cdn.tailwindcss.com');
+    expect(csp).not.toContain('unpkg.com');
+    expect(csp).not.toContain('script-src-attr');
 
     // 2. qEEG health & cases across all 4 categories
     const healthRes = await request(app).get('/api/qeeg/health').expect(200);

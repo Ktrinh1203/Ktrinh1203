@@ -37,41 +37,54 @@ export function createStateStoreBundle(opts: {
       maxLogsPerMinute: opts.config.shadowLogLimitPerMinute,
     });
 
-  const jsonEeg = opts.jsonEegRepo ?? new JsonEegDatasetRepository();
-  const jsonComm = opts.jsonCommunityRepo ?? new JsonCommunityRepository();
-
-  if (opts.config.backend === 'json') {
-    return {
-      mode: 'json',
-      eegRepo: jsonEeg,
-      communityRepo: jsonComm,
-      shadowTelemetry,
-    };
-  }
-
-  const prismaEeg = new PrismaEegDatasetRepository(opts.prismaClient);
-  const prismaComm = new PrismaCommunityRepository(opts.prismaClient);
-
-  if (opts.config.backend === 'shadow_verify') {
-    return {
-      mode: 'shadow_verify',
-      eegRepo: new ShadowVerifyingEegDatasetRepository(jsonEeg, prismaEeg, shadowTelemetry),
-      communityRepo: new ShadowVerifyingCommunityRepository(
-        jsonComm,
-        prismaComm,
+  switch (opts.config.backend) {
+    case 'json': {
+      const jsonEeg = opts.jsonEegRepo ?? new JsonEegDatasetRepository();
+      const jsonComm = opts.jsonCommunityRepo ?? new JsonCommunityRepository();
+      return {
+        mode: 'json',
+        eegRepo: jsonEeg,
+        communityRepo: jsonComm,
         shadowTelemetry,
-      ),
-      shadowTelemetry,
-    };
-  }
+      };
+    }
 
-  // 'postgres' mode: pure Prisma, ZERO silent fallback to JSON
-  return {
-    mode: 'postgres',
-    eegRepo: prismaEeg,
-    communityRepo: prismaComm,
-    shadowTelemetry,
-  };
+    case 'postgres': {
+      // 'postgres' mode: pure Prisma, ZERO Json*Repository instantiation and ZERO silent fallback
+      const prismaEeg = new PrismaEegDatasetRepository(opts.prismaClient);
+      const prismaComm = new PrismaCommunityRepository(opts.prismaClient);
+      return {
+        mode: 'postgres',
+        eegRepo: prismaEeg,
+        communityRepo: prismaComm,
+        shadowTelemetry,
+      };
+    }
+
+    case 'shadow_verify': {
+      const jsonEeg = opts.jsonEegRepo ?? new JsonEegDatasetRepository();
+      const jsonComm = opts.jsonCommunityRepo ?? new JsonCommunityRepository();
+      const prismaEeg = new PrismaEegDatasetRepository(opts.prismaClient);
+      const prismaComm = new PrismaCommunityRepository(opts.prismaClient);
+      return {
+        mode: 'shadow_verify',
+        eegRepo: new ShadowVerifyingEegDatasetRepository(jsonEeg, prismaEeg, shadowTelemetry),
+        communityRepo: new ShadowVerifyingCommunityRepository(
+          jsonComm,
+          prismaComm,
+          shadowTelemetry,
+        ),
+        shadowTelemetry,
+      };
+    }
+
+    default: {
+      const exhaustiveCheck: never = opts.config.backend;
+      throw new Error(
+        `INVALID_STATE_STORE_BACKEND: Unsupported state store backend "${String(exhaustiveCheck)}"`,
+      );
+    }
+  }
 }
 
 let defaultConfig: StateStoreConfig | null = null;

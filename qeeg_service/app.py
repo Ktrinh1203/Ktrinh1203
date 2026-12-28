@@ -13,6 +13,7 @@ FastAPI service providing:
 
 from __future__ import annotations
 
+import hmac
 import io
 import json
 import os
@@ -25,9 +26,9 @@ from typing import Any, Dict, List, Optional, Tuple
 import joblib
 import numpy as np
 import pandas as pd
-from fastapi import FastAPI, File, HTTPException, Query, UploadFile
+from fastapi import Depends, FastAPI, File, Header, HTTPException, Query, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import HTMLResponse, Response
+from fastapi.responses import HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from reportlab.lib import colors
@@ -80,7 +81,7 @@ if os.path.exists("C:/Windows/Fonts/arial.ttf") and os.path.exists("C:/Windows/F
 # ---------------------------------------------------------------------------
 MODEL_PATH = os.path.join(QEEG_DIR, "models", "stroke_3class_production_model.joblib")
 N1_LOCAL_BUNDLE_PATH = os.path.join(QEEG_DIR, "models", "hospital_grade_n1_3state_bundle.joblib")
-N1_FALLBACK_BUNDLE_PATH = r"D:\PRJ_Personal\eeg_projects\acute_stroke_eeg\models\hospital_grade_n1_3state_bundle.joblib"
+N1_FALLBACK_BUNDLE_PATH = os.environ.get("QEEG_N1_BUNDLE_PATH", "").strip()
 N1_BENCHMARK_PATH = os.path.join(QEEG_DIR, "results", "hospital_grade_n1_benchmark_results.json")
 ADS1299_SAMPLE_PATH = os.path.join(QEEG_DIR, "sample_data", "ads1299_500hz_sample.csv")
 STATIC_DIR = os.path.join(QEEG_DIR, "static")
@@ -227,18 +228,68 @@ CURATED_CASE_MAP: Dict[str, Dict[str, Any]] = {c["id"]: c for c in CURATED_CASES
 # ---------------------------------------------------------------------------
 # FASTAPI APP INITIALIZATION
 # ---------------------------------------------------------------------------
+def _resolve_allowed_origins() -> List[str]:
+    is_prod = (
+        os.environ.get("QEEG_ENV", "").strip().lower() == "production"
+        or os.environ.get("NODE_ENV", "").strip().lower() == "production"
+    )
+    raw = os.environ.get("QEEG_ALLOWED_ORIGINS")
+    if raw is not None and raw.strip() != "":
+        return [
+            origin.strip()
+            for origin in raw.split(",")
+            if origin.strip() and origin.strip() != "*"
+        ]
+    return [] if is_prod else ["http://127.0.0.1:4000", "http://localhost:4000"]
+
+
+def require_internal_token(
+    x_qeeg_internal_token: Optional[str] = Header(default=None, alias="X-Qeeg-Internal-Token"),
+) -> None:
+    """Enforces deny-by-default internal service-to-service token authentication."""
+    expected = os.environ.get("QEEG_INTERNAL_TOKEN", "").strip()
+    if not expected:
+        raise HTTPException(status_code=503, detail="QEEG_INTERNAL_TOKEN_UNCONFIGURED")
+    if not x_qeeg_internal_token or not hmac.compare_digest(
+        x_qeeg_internal_token.encode("utf-8"),
+        expected.encode("utf-8"),
+    ):
+        raise HTTPException(status_code=401, detail="UNAUTHORIZED_INTERNAL_TOKEN")
+
+
 app = FastAPI(
     title="Trạm Điện Não Định Lượng Lâm Sàng NeuroLink",
     description="Dịch vụ xử lý tín hiệu qEEG 6-kênh TI ADS1299, nội suy 19 điện cực và phân tầng lâm sàng.",
     version="2.0.0",
 )
 
+
+@app.middleware("http")
+async def enforce_request_body_limit(request: Request, call_next: Any) -> Response:
+    """Rejects oversized payloads early based on Content-Length."""
+    content_length = request.headers.get("content-length")
+    if content_length is not None:
+        try:
+            declared_bytes = int(content_length)
+        except ValueError:
+            return JSONResponse(status_code=400, content={"detail": "INVALID_CONTENT_LENGTH"})
+        if declared_bytes < 0:
+            return JSONResponse(status_code=400, content={"detail": "INVALID_CONTENT_LENGTH"})
+        if request.url.path == "/api/upload":
+            max_bytes = int(os.environ.get("QEEG_MAX_UPLOAD_BYTES", str(5 * 1024 * 1024)))
+        else:
+            max_bytes = int(os.environ.get("QEEG_MAX_BODY_BYTES", str(2 * 1024 * 1024)))
+        if declared_bytes > max_bytes:
+            return JSONResponse(status_code=413, content={"detail": "PAYLOAD_TOO_LARGE"})
+    return await call_next(request)
+
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_origins=_resolve_allowed_origins(),
+    allow_credentials=False,
+    allow_methods=["GET", "POST", "OPTIONS"],
+    allow_headers=["Content-Type", "X-Qeeg-Internal-Token"],
 )
 
 
@@ -261,10 +312,15 @@ state = ServerState()
 
 def _load_n1_bundle_background() -> None:
     """Loads optional 94 MB Hospital-Grade N=1 bundle asynchronously so startup stays fast (<50 ms)."""
+    fallback_bundle_path = os.environ.get("QEEG_N1_BUNDLE_PATH", "").strip() or N1_FALLBACK_BUNDLE_PATH
     bundle_path = (
         N1_LOCAL_BUNDLE_PATH
         if os.path.exists(N1_LOCAL_BUNDLE_PATH)
-        else (N1_FALLBACK_BUNDLE_PATH if os.path.exists(N1_FALLBACK_BUNDLE_PATH) else None)
+        else (
+            fallback_bundle_path
+            if fallback_bundle_path and os.path.exists(fallback_bundle_path)
+            else None
+        )
     )
     if not bundle_path:
         return
@@ -2404,11 +2460,11 @@ class AnalyzeCaseRequest(BaseModel):
 
 
 class AnalyzeCsvRequest(BaseModel):
-    filename: str = Field(default="recording.csv")
-    csvText: str
+    filename: str = Field(default="recording.csv", max_length=255)
+    csvText: str = Field(..., min_length=1, max_length=1_800_000)
     samplingRateHz: Optional[float] = Field(default=None, ge=50.0, le=4000.0)
     forceSamplingRate: bool = Field(default=False)
-    clinicalCategory: str = Field(default="HARDWARE_BCI")
+    clinicalCategory: str = Field(default="HARDWARE_BCI", max_length=64)
 
 
 class LegacyScenarioRequest(BaseModel):
@@ -2421,7 +2477,7 @@ class LegacyScenarioRequest(BaseModel):
 # ---------------------------------------------------------------------------
 # UNIFIED /api/qeeg/* ENDPOINTS
 # ---------------------------------------------------------------------------
-@app.get("/api/qeeg/health")
+@app.get("/api/qeeg/health", dependencies=[Depends(require_internal_token)])
 def get_qeeg_health() -> Dict[str, Any]:
     """Returns health status, active engine identifier, and supported clinical categories."""
     return {
@@ -2435,13 +2491,13 @@ def get_qeeg_health() -> Dict[str, Any]:
     }
 
 
-@app.get("/api/qeeg/cases")
+@app.get("/api/qeeg/cases", dependencies=[Depends(require_internal_token)])
 def get_qeeg_cases() -> Dict[str, List[Dict[str, Any]]]:
     """Returns curated clinical cases across all 4 clinical categories matching QeegCaseItem."""
     return {"cases": CURATED_CASES}
 
 
-@app.post("/api/qeeg/analyze-case")
+@app.post("/api/qeeg/analyze-case", dependencies=[Depends(require_internal_token)])
 def post_analyze_case(req: AnalyzeCaseRequest) -> Dict[str, Any]:
     """Executes DSP pipeline, 19-channel spline interpolation, and clinical triage on a curated case."""
     resolved_id = LEGACY_CASE_ALIAS.get(req.caseId, req.caseId)
@@ -2480,7 +2536,7 @@ def post_analyze_case(req: AnalyzeCaseRequest) -> Dict[str, Any]:
     return result
 
 
-@app.post("/api/qeeg/analyze-csv")
+@app.post("/api/qeeg/analyze-csv", dependencies=[Depends(require_internal_token)])
 def post_analyze_csv(req: AnalyzeCsvRequest) -> Dict[str, Any]:
     """Parses user-uploaded CSV EEG recording and returns full QeegAnalysisResponse payload."""
     category = req.clinicalCategory if req.clinicalCategory in CLINICAL_CATEGORIES else "HARDWARE_BCI"
@@ -2547,7 +2603,7 @@ def post_analyze_csv(req: AnalyzeCsvRequest) -> Dict[str, Any]:
     return result
 
 
-@app.get("/api/qeeg/export-pdf-summary")
+@app.get("/api/qeeg/export-pdf-summary", dependencies=[Depends(require_internal_token)])
 def get_export_pdf_summary(
     caseId: Optional[str] = Query(default=None),
     scenario_id: Optional[str] = Query(default=None),
@@ -2592,7 +2648,8 @@ def get_export_pdf_summary(
 # ---------------------------------------------------------------------------
 @app.get("/api/health")
 def legacy_health() -> Dict[str, Any]:
-    return get_qeeg_health()
+    """Minimal unauthenticated container liveness check without internal state disclosure."""
+    return {"status": "ok"}
 
 
 @app.get("/api/auth/me")
@@ -2601,7 +2658,7 @@ def standalone_auth_me() -> Dict[str, Any]:
     return {"user": None, "csrfToken": None, "standalone": True}
 
 
-@app.get("/api/status")
+@app.get("/api/status", dependencies=[Depends(require_internal_token)])
 def legacy_status() -> Dict[str, Any]:
     return {
         "status": "ONLINE",
@@ -2616,12 +2673,12 @@ def legacy_status() -> Dict[str, Any]:
     }
 
 
-@app.get("/api/scenarios")
+@app.get("/api/scenarios", dependencies=[Depends(require_internal_token)])
 def legacy_scenarios() -> List[Dict[str, Any]]:
     return CURATED_CASES
 
 
-@app.post("/api/run-scenario")
+@app.post("/api/run-scenario", dependencies=[Depends(require_internal_token)])
 def legacy_run_scenario(req: LegacyScenarioRequest) -> Dict[str, Any]:
     return post_analyze_case(
         AnalyzeCaseRequest(
@@ -2633,9 +2690,21 @@ def legacy_run_scenario(req: LegacyScenarioRequest) -> Dict[str, Any]:
     )
 
 
-@app.post("/api/upload")
+@app.post("/api/upload", dependencies=[Depends(require_internal_token)])
 async def legacy_upload(file: UploadFile = File(...)) -> Dict[str, Any]:
-    contents = await file.read()
+    max_upload_bytes = int(os.environ.get("QEEG_MAX_UPLOAD_BYTES", str(5 * 1024 * 1024)))
+    chunk_size = 64 * 1024
+    chunks: List[bytes] = []
+    total_bytes = 0
+    while True:
+        chunk = await file.read(chunk_size)
+        if not chunk:
+            break
+        total_bytes += len(chunk)
+        if total_bytes > max_upload_bytes:
+            raise HTTPException(status_code=413, detail="UPLOAD_TOO_LARGE")
+        chunks.append(chunk)
+    contents = b"".join(chunks)
     csv_text = contents.decode("utf-8", errors="replace")
     raw_6ch, cols = _parse_csv_eeg(csv_text)
     return {
@@ -2647,7 +2716,7 @@ async def legacy_upload(file: UploadFile = File(...)) -> Dict[str, Any]:
     }
 
 
-@app.get("/api/export-pdf-summary")
+@app.get("/api/export-pdf-summary", dependencies=[Depends(require_internal_token)])
 def legacy_export_pdf(
     caseId: Optional[str] = Query(default=None),
     scenario_id: Optional[str] = Query(default=None),
@@ -2676,4 +2745,5 @@ if __name__ == "__main__":
     import uvicorn
 
     port = int(os.environ.get("QEEG_PORT", "8001"))
-    uvicorn.run(app, host="0.0.0.0", port=port)
+    bind_host = os.environ.get("QEEG_BIND_HOST", "127.0.0.1").strip() or "127.0.0.1"
+    uvicorn.run(app, host=bind_host, port=port)

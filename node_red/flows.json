@@ -4,7 +4,7 @@
     "type": "tab",
     "label": "ESP32 Hardware Gateway",
     "disabled": false,
-    "info": "Receives live 197-byte ADS1299 binary frames and JSON telemetry from ESP32-ADS1299 v3 over WebSocket (/ws/hardware), forwards to NeuroLink Express (:4000), and exposes /device/command & /gateway/status HTTP bridges.",
+    "info": "Fail-closed first-frame WS auth (/ws/hardware), per-session 197B ADS1299 binary resync, heartbeat & TTL sweep, structured command envelope targeting via _session, and command ACK relay to Express (:4000).",
     "env": []
   },
   {
@@ -66,8 +66,8 @@
     "id": "fn-decode-esp32",
     "type": "function",
     "z": "tab-esp32-gateway",
-    "name": "Decode 197B Binary & JSON Telemetry",
-    "func": "const apiUrl = (global.get(\"neurolinkApiUrl\") || \"http://127.0.0.1:4000\").replace(/\\/+$/, \"\");\nconst secret = global.get(\"ingestSecret\") || \"neurolink-nodered-dev-secret\";\nconst defaultCode = global.get(\"defaultDeviceCode\") || \"NL-HOLTER-01\";\nconst headers = {\n    \"x-nodered-secret\": secret,\n    \"Content-Type\": \"application/json\"\n};\n\nconst raw = msg.payload;\nconst buf = Buffer.isBuffer(raw) ? raw : null;\n\n// 1) Binary 197-byte ESP32-ADS1299 frame: 0xA5 0xC2 0x11 0xD3 [48 float32 LE = 6x8ch uV] 0x5A\nif (\n    buf &&\n    buf.length >= 197 &&\n    buf[0] === 0xA5 &&\n    buf[1] === 0xC2 &&\n    buf[2] === 0x11 &&\n    buf[3] === 0xD3 &&\n    buf[196] === 0x5A\n) {\n    const samples = [];\n    for (let offset = 0; offset + 197 <= buf.length; offset += 197) {\n        if (\n            buf[offset] !== 0xA5 ||\n            buf[offset + 1] !== 0xC2 ||\n            buf[offset + 2] !== 0x11 ||\n            buf[offset + 3] !== 0xD3 ||\n            buf[offset + 196] !== 0x5A\n        ) {\n            break;\n        }\n        for (let s = 0; s < 6; s++) {\n            const row = [];\n            for (let ch = 0; ch < 8; ch++) {\n                const val = buf.readFloatLE(offset + 4 + (s * 8 + ch) * 4);\n                row.push(Number.isFinite(val) ? Number(val.toFixed(3)) : 0);\n            }\n            samples.push(row);\n        }\n    }\n    if (samples.length === 0) return null;\n\n    const deviceCode = global.get(\"hwActiveDeviceCode\") || defaultCode;\n    const sampleRateSps = global.get(\"hwLastRateSps\") || 500;\n    msg.topic = \"samples\";\n    msg.url = apiUrl + \"/api/devices/ingest/samples\";\n    msg.headers = headers;\n    msg.payload = {\n        deviceCode,\n        montage: \"neurolink6\",\n        sampleRateSps,\n        source: \"NODERED\",\n        samples\n    };\n    return msg;\n}\n\n// 2) JSON telemetry heartbeat (String, UTF-8 Buffer, or pre-parsed Object)\nlet telemetry = null;\nif (raw && typeof raw === \"object\" && !Buffer.isBuffer(raw)) {\n    telemetry = raw;\n} else {\n    const text = buf ? buf.toString(\"utf8\").trim() : (typeof raw === \"string\" ? raw.trim() : \"\");\n    if (!text.startsWith(\"{\")) return null;\n    try {\n        telemetry = JSON.parse(text);\n    } catch (_err) {\n        node.warn(\"Ignored malformed JSON frame on /ws/hardware\");\n        return null;\n    }\n}\n\nconst deviceCode = telemetry.deviceCode || telemetry.device_code || global.get(\"hwActiveDeviceCode\") || defaultCode;\nglobal.set(\"hwActiveDeviceCode\", deviceCode);\nif (Number.isFinite(Number(telemetry.rate_sps)) && Number(telemetry.rate_sps) > 0) {\n    global.set(\"hwLastRateSps\", Number(telemetry.rate_sps));\n}\n\nmsg.topic = \"telemetry\";\nmsg.url = apiUrl + \"/api/devices/ingest/telemetry\";\nmsg.headers = headers;\nmsg.payload = {\n    deviceCode,\n    source: \"NODERED\",\n    telemetry\n};\nreturn msg;",
+    "name": "Auth, Frame Router & 197B Binary Decoder",
+    "func": "const apiUrl = (global.get(\"apiBaseUrl\") || global.get(\"neurolinkApiUrl\") || \"http://127.0.0.1:4000\").replace(/\\/+$/, \"\");\nconst secret = String(global.get(\"ingestSecret\") || \"\").trim();\nif (!secret) {\n    node.warn(\"NODERED_INGEST_SECRET missing — request dropped (fail closed)\");\n    return null;\n}\n\nconst rawBootId = global.get(\"gatewayBootId\");\nconst gatewayBootId = typeof rawBootId === \"string\" && rawBootId.trim() ? rawBootId.trim() : null;\n\nconst rawRegex = global.get(\"deviceCodeRegex\");\nconst DEVICE_CODE_RE = rawRegex && typeof rawRegex.source === \"string\"\n    ? new RegExp(rawRegex.source, rawRegex.flags || \"\")\n    : /^[A-Za-z0-9][A-Za-z0-9._-]{1,39}$/;\n\nfunction normalizeDeviceCode(rawCode) {\n    return typeof rawCode === \"string\" ? rawCode.trim().toUpperCase() : \"\";\n}\n\nfunction isValidDeviceCode(code) {\n    return typeof code === \"string\" && DEVICE_CODE_RE.test(code);\n}\n\nfunction computeEffectiveWsRate(rawRate) {\n    const r = Number(rawRate);\n    if (!Number.isFinite(r) || r < 125 || r > 4000) {\n        return { valid: false, rawRateSps: r, decimationFactor: null, effectiveRateSps: null };\n    }\n    const decim = r > 500 ? Math.floor(r / 500) : 1;\n    return { valid: true, rawRateSps: Math.round(r), decimationFactor: decim, effectiveRateSps: Math.round(r / decim) };\n}\n\nconst sessionId = msg._session && typeof msg._session.id === \"string\" && msg._session.id.length > 0\n    ? msg._session.id\n    : null;\nif (!sessionId) {\n    return null;\n}\n\nconst headers = {\n    \"x-nodered-secret\": secret,\n    \"Content-Type\": \"application/json\"\n};\nconst now = Date.now();\nconst heartbeatTtlMs = Number(global.get(\"heartbeatTtlMs\")) || 30000;\nconst commandTimeoutMs = Number(global.get(\"commandTimeoutMs\")) || 5000;\nconst authRequired = global.get(\"deviceAuthRequired\") !== false;\n\nconst gwSessionsById = global.get(\"gwSessionsById\") || {};\nconst gwSessionByDevice = global.get(\"gwSessionByDevice\") || {};\nconst gwRxBySession = global.get(\"gwRxBySession\") || {};\nconst gwUnauthNoticeBySession = global.get(\"gwUnauthNoticeBySession\") || {};\n\nfunction maybeUnauthReply() {\n    const lastNotice = Number(gwUnauthNoticeBySession[sessionId] || 0);\n    if (now - lastNotice < 2000) {\n        return null;\n    }\n    const noticeKeys = Object.keys(gwUnauthNoticeBySession);\n    if (noticeKeys.length >= 500) {\n        for (let i = 0; i < noticeKeys.length; i++) {\n            const k = noticeKeys[i];\n            if (now - Number(gwUnauthNoticeBySession[k] || 0) >= 2000) {\n                delete gwUnauthNoticeBySession[k];\n            }\n        }\n        const remaining = Object.keys(gwUnauthNoticeBySession);\n        if (remaining.length >= 500) {\n            delete gwUnauthNoticeBySession[remaining[0]];\n        }\n    }\n    gwUnauthNoticeBySession[sessionId] = now;\n    global.set(\"gwUnauthNoticeBySession\", gwUnauthNoticeBySession);\n    return {\n        topic: \"ws_reply\",\n        _session: msg._session,\n        payload: JSON.stringify({ type: \"auth_result\", ok: false, error: \"UNAUTHENTICATED\" })\n    };\n}\n\nfunction purgePendingSessions() {\n    const ids = Object.keys(gwSessionsById);\n    for (let i = 0; i < ids.length; i++) {\n        const id = ids[i];\n        const s = gwSessionsById[id];\n        if (!s || (!s.authenticated && now - Number(s.pendingStartedAt || s.lastSeenAt || s.connectedAt || 0) > commandTimeoutMs)) {\n            delete gwSessionsById[id];\n            delete gwRxBySession[id];\n            delete gwUnauthNoticeBySession[id];\n        }\n    }\n    const remainingIds = Object.keys(gwSessionsById);\n    if (remainingIds.length >= 1000) {\n        for (let i = 0; i < remainingIds.length; i++) {\n            const id = remainingIds[i];\n            const s = gwSessionsById[id];\n            if (s && !s.authenticated) {\n                delete gwSessionsById[id];\n                delete gwRxBySession[id];\n                delete gwUnauthNoticeBySession[id];\n                break;\n            }\n        }\n    }\n}\n\nconst raw = msg.payload;\nconst buf = Buffer.isBuffer(raw) ? raw : null;\n\nlet parsedJson = null;\nlet isJsonInput = false;\n\nif (raw && typeof raw === \"object\" && !Buffer.isBuffer(raw)) {\n    if (Array.isArray(raw)) {\n        node.warn(\"Ignored array JSON frame on /ws/hardware\");\n        return null;\n    }\n    parsedJson = raw;\n    isJsonInput = true;\n} else if (typeof raw === \"string\") {\n    const text = raw.trim();\n    if (!text.startsWith(\"{\")) return null;\n    try {\n        parsedJson = JSON.parse(text);\n    } catch (_err) {\n        node.warn(\"Ignored malformed JSON frame on /ws/hardware\");\n        return null;\n    }\n    if (!parsedJson || typeof parsedJson !== \"object\" || Array.isArray(parsedJson)) {\n        node.warn(\"Ignored non-object JSON frame on /ws/hardware\");\n        return null;\n    }\n    isJsonInput = true;\n} else if (buf) {\n    const prevRem = gwRxBySession[sessionId];\n    const hasPendingRem = Buffer.isBuffer(prevRem) && prevRem.length > 0;\n    if (!hasPendingRem) {\n        const text = buf.toString(\"utf8\").trim();\n        if (text.startsWith(\"{\") && text.endsWith(\"}\")) {\n            try {\n                const parsed = JSON.parse(text);\n                if (parsed && typeof parsed === \"object\" && !Array.isArray(parsed)) {\n                    parsedJson = parsed;\n                    isJsonInput = true;\n                }\n            } catch (_err) {\n                // Fall through to binary scanner\n            }\n        }\n    }\n}\n\nif (isJsonInput && parsedJson) {\n    const msgType = typeof parsedJson.type === \"string\" ? parsedJson.type.trim() : \"\";\n\n    if (msgType === \"auth\") {\n        const rawCode = normalizeDeviceCode(\n            typeof parsedJson.deviceCode === \"string\"\n                ? parsedJson.deviceCode\n                : (typeof parsedJson.device_code === \"string\" ? parsedJson.device_code : \"\")\n        );\n        const deviceKey = typeof parsedJson.deviceKey === \"string\" ? parsedJson.deviceKey.trim() : \"\";\n\n        const prev = gwSessionsById[sessionId];\n        if (prev && prev.deviceCode) {\n            const prevNorm = normalizeDeviceCode(prev.deviceCode);\n            if (gwSessionByDevice[prev.deviceCode] === sessionId) {\n                delete gwSessionByDevice[prev.deviceCode];\n            }\n            if (prevNorm && gwSessionByDevice[prevNorm] === sessionId) {\n                delete gwSessionByDevice[prevNorm];\n            }\n        }\n\n        if (!isValidDeviceCode(rawCode) || !deviceKey) {\n            delete gwSessionsById[sessionId];\n            delete gwRxBySession[sessionId];\n            global.set(\"gwSessionsById\", gwSessionsById);\n            global.set(\"gwSessionByDevice\", gwSessionByDevice);\n            global.set(\"gwRxBySession\", gwRxBySession);\n            return {\n                topic: \"ws_reply\",\n                _session: msg._session,\n                payload: JSON.stringify({ type: \"auth_result\", ok: false, error: \"UNAUTHORIZED\" })\n            };\n        }\n\n        purgePendingSessions();\n        const pendingSession = {\n            sessionId,\n            _session: msg._session,\n            deviceCode: rawCode,\n            authenticated: false,\n            authPending: true,\n            sessionSeq: 0,\n            connectedAt: prev ? prev.connectedAt : now,\n            lastSeenAt: now,\n            pendingStartedAt: now,\n            status: \"PENDING\"\n        };\n        if (gatewayBootId) pendingSession.gatewayBootId = gatewayBootId;\n        gwSessionsById[sessionId] = pendingSession;\n        global.set(\"gwSessionsById\", gwSessionsById);\n        global.set(\"gwSessionByDevice\", gwSessionByDevice);\n        global.set(\"gwRxBySession\", gwRxBySession);\n\n        const verifyPayload = {\n            deviceCode: rawCode,\n            deviceKey\n        };\n        if (gatewayBootId) verifyPayload.gatewayBootId = gatewayBootId;\n\n        return {\n            topic: \"verify_auth\",\n            url: apiUrl + \"/api/devices/gateway/verify-auth\",\n            headers,\n            _authMeta: {\n                sessionId,\n                deviceCode: rawCode,\n                _session: msg._session\n            },\n            payload: verifyPayload\n        };\n    }\n\n    let session = gwSessionsById[sessionId];\n    if (authRequired) {\n        const sessionCode = session ? normalizeDeviceCode(session.deviceCode) : \"\";\n        if (!session || session.authenticated !== true || !isValidDeviceCode(sessionCode)) {\n            return maybeUnauthReply();\n        }\n        const mappedId = gwSessionByDevice[session.deviceCode] !== undefined\n            ? gwSessionByDevice[session.deviceCode]\n            : gwSessionByDevice[sessionCode];\n        if (mappedId !== sessionId) {\n            delete gwSessionsById[sessionId];\n            delete gwRxBySession[sessionId];\n            global.set(\"gwSessionsById\", gwSessionsById);\n            global.set(\"gwRxBySession\", gwRxBySession);\n            return maybeUnauthReply();\n        }\n        if (now - Number(session.lastSeenAt || 0) > heartbeatTtlMs) {\n            delete gwSessionsById[sessionId];\n            delete gwRxBySession[sessionId];\n            if (gwSessionByDevice[session.deviceCode] === sessionId) delete gwSessionByDevice[session.deviceCode];\n            if (gwSessionByDevice[sessionCode] === sessionId) delete gwSessionByDevice[sessionCode];\n            global.set(\"gwSessionsById\", gwSessionsById);\n            global.set(\"gwSessionByDevice\", gwSessionByDevice);\n            global.set(\"gwRxBySession\", gwRxBySession);\n            return maybeUnauthReply();\n        }\n\n        const hasDeviceCode = Object.prototype.hasOwnProperty.call(parsedJson, \"deviceCode\") && parsedJson.deviceCode !== undefined && parsedJson.deviceCode !== null;\n        const hasSnakeCode = Object.prototype.hasOwnProperty.call(parsedJson, \"device_code\") && parsedJson.device_code !== undefined && parsedJson.device_code !== null;\n        const rawClaimed = hasDeviceCode ? String(parsedJson.deviceCode).trim() : (hasSnakeCode ? String(parsedJson.device_code).trim() : \"\");\n        if ((hasDeviceCode || hasSnakeCode) && rawClaimed !== \"\" && rawClaimed.toUpperCase() !== sessionCode) {\n            node.warn(\"Dropped WS frame: DEVICE_IDENTITY_MISMATCH session=\" + sessionId);\n            return null;\n        }\n    } else {\n        const candidateCode = normalizeDeviceCode(\n            typeof parsedJson.deviceCode === \"string\"\n                ? parsedJson.deviceCode\n                : (typeof parsedJson.device_code === \"string\" ? parsedJson.device_code : (session ? session.deviceCode : \"\"))\n        );\n        if (!isValidDeviceCode(candidateCode)) {\n            node.warn(\"Dropped WS frame: missing or invalid deviceCode\");\n            return null;\n        }\n        if (!session || normalizeDeviceCode(session.deviceCode) !== candidateCode) {\n            const seq = (Number(global.get(\"gwSessionSeq\")) || 0) + 1;\n            global.set(\"gwSessionSeq\", seq);\n            session = {\n                sessionId,\n                _session: msg._session,\n                deviceCode: candidateCode,\n                authenticated: false,\n                authPending: false,\n                sessionSeq: seq,\n                connectedAt: session ? session.connectedAt : now,\n                lastSeenAt: now,\n                status: \"ONLINE\"\n            };\n            if (gatewayBootId) session.gatewayBootId = gatewayBootId;\n            gwSessionByDevice[candidateCode] = sessionId;\n            global.set(\"gwSessionByDevice\", gwSessionByDevice);\n        }\n    }\n\n    if (msgType === \"auth_result\" || msgType === \"heartbeat_ack\" || msgType === \"session_replaced\" || msgType === \"cmd\") {\n        return null;\n    }\n\n    const deviceCode = normalizeDeviceCode(session.deviceCode);\n\n    if (msgType === \"disconnect\") {\n        if (!session || session.authenticated !== true || !isValidDeviceCode(deviceCode)) {\n            return maybeUnauthReply();\n        }\n        const claimedDisconnectCode = normalizeDeviceCode(\n            typeof parsedJson.deviceCode === \"string\"\n                ? parsedJson.deviceCode\n                : (typeof parsedJson.device_code === \"string\" ? parsedJson.device_code : \"\")\n        );\n        if (!claimedDisconnectCode || claimedDisconnectCode !== deviceCode) {\n            node.warn(\"Dropped WS disconnect: invalid or mismatched deviceCode session=\" + sessionId);\n            return null;\n        }\n\n        const seqVal = session.sessionSeq;\n        delete gwSessionsById[sessionId];\n        delete gwRxBySession[sessionId];\n        delete gwUnauthNoticeBySession[sessionId];\n        if (gwSessionByDevice[session.deviceCode] === sessionId) {\n            delete gwSessionByDevice[session.deviceCode];\n        }\n        if (gwSessionByDevice[deviceCode] === sessionId) {\n            delete gwSessionByDevice[deviceCode];\n        }\n        global.set(\"gwSessionsById\", gwSessionsById);\n        global.set(\"gwSessionByDevice\", gwSessionByDevice);\n        global.set(\"gwRxBySession\", gwRxBySession);\n        global.set(\"gwUnauthNoticeBySession\", gwUnauthNoticeBySession);\n\n        const offlinePayload = {\n            deviceCode,\n            sessionSeq: seqVal,\n            status: \"OFFLINE\",\n            disconnectReason: \"WS_CLOSED\",\n            ts: now\n        };\n        if (gatewayBootId) offlinePayload.gatewayBootId = gatewayBootId;\n\n        return {\n            topic: \"heartbeat\",\n            url: apiUrl + \"/api/devices/ingest/heartbeat\",\n            headers,\n            payload: offlinePayload\n        };\n    }\n\n    session.deviceCode = deviceCode;\n    session.lastSeenAt = now;\n    session.status = \"ONLINE\";\n    session._session = msg._session;\n    gwSessionsById[sessionId] = session;\n    global.set(\"gwSessionsById\", gwSessionsById);\n\n    if (msgType === \"heartbeat\") {\n        const seqVal = parsedJson.seq !== undefined && parsedJson.seq !== null && Number.isFinite(Number(parsedJson.seq))\n            ? Number(parsedJson.seq)\n            : undefined;\n        const rawUptime = parsedJson.uptimeMs !== undefined ? parsedJson.uptimeMs : parsedJson.uptime_ms;\n        const uptimeVal = rawUptime !== undefined && rawUptime !== null && Number.isFinite(Number(rawUptime))\n            ? Number(rawUptime)\n            : undefined;\n        const hbPayload = {\n            deviceCode,\n            sessionSeq: session.sessionSeq,\n            ts: now\n        };\n        if (gatewayBootId) hbPayload.gatewayBootId = gatewayBootId;\n        if (seqVal !== undefined) hbPayload.seq = seqVal;\n        if (uptimeVal !== undefined) hbPayload.uptimeMs = uptimeVal;\n\n        const hbHttp = {\n            topic: \"heartbeat\",\n            url: apiUrl + \"/api/devices/ingest/heartbeat\",\n            headers,\n            payload: hbPayload\n        };\n        const hbAck = {\n            topic: \"ws_reply\",\n            _session: msg._session,\n            payload: JSON.stringify({\n                type: \"heartbeat_ack\",\n                deviceCode,\n                ts: now\n            })\n        };\n        return [[hbHttp, hbAck]];\n    }\n\n    if (msgType === \"ack\") {\n        const commandId = typeof parsedJson.commandId === \"string\" ? parsedJson.commandId.trim() : \"\";\n        const ackStatus = typeof parsedJson.status === \"string\" ? parsedJson.status.trim().toUpperCase() : \"\";\n        if (!commandId || commandId.length > 128 || (ackStatus !== \"ACKNOWLEDGED\" && ackStatus !== \"FAILED\")) {\n            node.warn(\"Dropped invalid command ack for device=\" + deviceCode);\n            return null;\n        }\n        const ackPayload = {\n            commandId,\n            deviceCode,\n            status: ackStatus,\n            sessionSeq: session.sessionSeq,\n            ts: now\n        };\n        if (gatewayBootId) ackPayload.gatewayBootId = gatewayBootId;\n        if (typeof parsedJson.command === \"string\" && parsedJson.command.trim()) {\n            ackPayload.command = parsedJson.command.trim().slice(0, 128);\n        }\n        const detailRaw = typeof parsedJson.detail === \"string\"\n            ? parsedJson.detail\n            : (typeof parsedJson.message === \"string\" ? parsedJson.message : undefined);\n        if (typeof detailRaw === \"string\" && detailRaw.trim()) {\n            ackPayload.detail = detailRaw.trim().slice(0, 500);\n        }\n        return {\n            topic: \"ack\",\n            url: apiUrl + \"/api/devices/ingest/command-ack\",\n            headers,\n            payload: ackPayload\n        };\n    }\n\n    const gwRateByDevice = global.get(\"gwRateByDevice\") || {};\n    if (parsedJson.rate_sps !== undefined && parsedJson.rate_sps !== null && parsedJson.rate_sps !== \"\") {\n        const rateInfo = computeEffectiveWsRate(parsedJson.rate_sps);\n        if (!rateInfo.valid) {\n            node.warn(\"Invalid telemetry rate_sps=\" + String(parsedJson.rate_sps) + \" for device=\" + deviceCode);\n            gwRateByDevice[deviceCode] = { invalid: true, rawRateSps: null, effectiveRateSps: null, decimationFactor: null };\n        } else {\n            gwRateByDevice[deviceCode] = {\n                invalid: false,\n                rawRateSps: rateInfo.rawRateSps,\n                effectiveRateSps: rateInfo.effectiveRateSps,\n                decimationFactor: rateInfo.decimationFactor\n            };\n        }\n        global.set(\"gwRateByDevice\", gwRateByDevice);\n    }\n\n    const telemetryPayload = {\n        deviceCode,\n        source: \"NODERED\",\n        telemetry: JSON.parse(JSON.stringify(parsedJson))\n    };\n    if (gatewayBootId) {\n        telemetryPayload.gatewayBootId = gatewayBootId;\n        if (session && session.sessionSeq !== undefined && session.sessionSeq !== null) {\n            telemetryPayload.sessionSeq = session.sessionSeq;\n        }\n    }\n\n    return {\n        topic: \"telemetry\",\n        url: apiUrl + \"/api/devices/ingest/telemetry\",\n        headers,\n        payload: telemetryPayload\n    };\n}\n\nif (!buf || buf.length === 0) return null;\n\nconst session = gwSessionsById[sessionId];\nconst sessionCode = session ? normalizeDeviceCode(session.deviceCode) : \"\";\nif (authRequired) {\n    if (!session || session.authenticated !== true || !isValidDeviceCode(sessionCode)) {\n        return maybeUnauthReply();\n    }\n    const mappedId = gwSessionByDevice[session.deviceCode] !== undefined\n        ? gwSessionByDevice[session.deviceCode]\n        : gwSessionByDevice[sessionCode];\n    if (mappedId !== sessionId) {\n        delete gwSessionsById[sessionId];\n        delete gwRxBySession[sessionId];\n        global.set(\"gwSessionsById\", gwSessionsById);\n        global.set(\"gwRxBySession\", gwRxBySession);\n        return maybeUnauthReply();\n    }\n    if (now - Number(session.lastSeenAt || 0) > heartbeatTtlMs) {\n        delete gwSessionsById[sessionId];\n        delete gwRxBySession[sessionId];\n        if (gwSessionByDevice[session.deviceCode] === sessionId) delete gwSessionByDevice[session.deviceCode];\n        if (gwSessionByDevice[sessionCode] === sessionId) delete gwSessionByDevice[sessionCode];\n        global.set(\"gwSessionsById\", gwSessionsById);\n        global.set(\"gwSessionByDevice\", gwSessionByDevice);\n        global.set(\"gwRxBySession\", gwRxBySession);\n        return maybeUnauthReply();\n    }\n} else if (!session || !isValidDeviceCode(sessionCode)) {\n    return null;\n}\n\nconst deviceCode = sessionCode;\nsession.deviceCode = deviceCode;\nsession.lastSeenAt = now;\nsession.status = \"ONLINE\";\nsession._session = msg._session;\ngwSessionsById[sessionId] = session;\nglobal.set(\"gwSessionsById\", gwSessionsById);\n\nconst FRAME_LEN = 197;\nconst MAX_REMAINDER = FRAME_LEN * 20;\n\nconst storedRem = gwRxBySession[sessionId];\nlet remainder = Buffer.isBuffer(storedRem) ? storedRem : Buffer.alloc(0);\nif (remainder.length > MAX_REMAINDER) {\n    node.warn(\"gwRxBySession[\" + sessionId + \"] exceeded \" + MAX_REMAINDER + \" bytes; dropping oldest excess\");\n    remainder = remainder.subarray(remainder.length - MAX_REMAINDER);\n}\n\nconst combined = remainder.length > 0 ? Buffer.concat([remainder, buf]) : buf;\nconst samples = [];\nlet offset = 0;\n\nwhile (offset + FRAME_LEN <= combined.length) {\n    if (\n        combined[offset] === 0xA5 &&\n        combined[offset + 1] === 0xC2 &&\n        combined[offset + 2] === 0x11 &&\n        combined[offset + 3] === 0xD3 &&\n        combined[offset + 196] === 0x5A\n    ) {\n        let allFinite = true;\n        const frameRows = [];\n        for (let s = 0; s < 6; s++) {\n            const row = [];\n            for (let ch = 0; ch < 8; ch++) {\n                const val = combined.readFloatLE(offset + 4 + (s * 8 + ch) * 4);\n                if (!Number.isFinite(val)) {\n                    allFinite = false;\n                    break;\n                }\n                row.push(Number(val.toFixed(3)));\n            }\n            if (!allFinite) break;\n            frameRows.push(row);\n        }\n        if (allFinite) {\n            for (let r = 0; r < frameRows.length; r++) samples.push(frameRows[r]);\n            offset += FRAME_LEN;\n            continue;\n        }\n        node.warn(\"Dropped 197B frame containing non-finite float32 sample; resyncing\");\n        offset += 1;\n        continue;\n    }\n    offset += 1;\n}\n\nconst tail = combined.subarray(offset);\nlet nextRemainder = Buffer.alloc(0);\nif (tail.length > 0) {\n    let headerStart = -1;\n    for (let i = 0; i < tail.length; i++) {\n        if (tail[i] !== 0xA5) continue;\n        if (i + 1 < tail.length && tail[i + 1] !== 0xC2) continue;\n        if (i + 2 < tail.length && tail[i + 2] !== 0x11) continue;\n        if (i + 3 < tail.length && tail[i + 3] !== 0xD3) continue;\n        headerStart = i;\n        break;\n    }\n    if (headerStart >= 0) {\n        nextRemainder = Buffer.from(tail.subarray(headerStart));\n    } else {\n        nextRemainder = Buffer.from(tail.length > 3 ? tail.subarray(tail.length - 3) : tail);\n    }\n}\nif (nextRemainder.length > MAX_REMAINDER) {\n    node.warn(\"gwRxBySession[\" + sessionId + \"] exceeded \" + MAX_REMAINDER + \" bytes; dropping oldest excess\");\n    nextRemainder = Buffer.from(nextRemainder.subarray(nextRemainder.length - MAX_REMAINDER));\n}\nif (nextRemainder.length > 0) {\n    gwRxBySession[sessionId] = nextRemainder;\n} else {\n    delete gwRxBySession[sessionId];\n}\nglobal.set(\"gwRxBySession\", gwRxBySession);\n\nif (samples.length === 0) return null;\n\nconst gwRateByDevice = global.get(\"gwRateByDevice\") || {};\nconst rateState = gwRateByDevice[deviceCode];\nif (rateState && rateState.invalid === true) {\n    node.warn(\"Dropped decoded binary samples because device rate is invalid for \" + deviceCode);\n    return null;\n}\n\nlet rawRateSps = 500;\nlet decimationFactor = 1;\nlet effectiveRate = 500;\n\nif (rateState && rateState.effectiveRateSps !== undefined && rateState.effectiveRateSps !== null) {\n    const effNum = Number(rateState.effectiveRateSps);\n    if (!Number.isFinite(effNum) || effNum < 125 || effNum > 4000) {\n        node.warn(\"Invalid stored effectiveRateSps for \" + deviceCode + \" — dropping samples\");\n        return null;\n    }\n    effectiveRate = Math.round(effNum);\n    rawRateSps = Number.isFinite(Number(rateState.rawRateSps)) ? Math.round(Number(rateState.rawRateSps)) : effectiveRate;\n    decimationFactor = Number.isFinite(Number(rateState.decimationFactor)) && Number(rateState.decimationFactor) >= 1\n        ? Math.round(Number(rateState.decimationFactor))\n        : 1;\n}\n\nconst samplesPayload = {\n    deviceCode,\n    montage: \"neurolink6\",\n    sampleRateSps: effectiveRate,\n    source: \"NODERED\",\n    samples\n};\nif (gatewayBootId) {\n    samplesPayload.gatewayBootId = gatewayBootId;\n    if (session && session.sessionSeq !== undefined && session.sessionSeq !== null) {\n        samplesPayload.sessionSeq = session.sessionSeq;\n    }\n}\n\nreturn {\n    topic: \"samples\",\n    url: apiUrl + \"/api/devices/ingest/samples\",\n    headers,\n    _rateMeta: { rawRateSps, decimationFactor, effectiveRateSps: effectiveRate },\n    payload: samplesPayload\n};",
     "outputs": 1,
     "timeout": 0,
     "noerr": 0,
@@ -79,39 +79,6 @@
     "wires": [
       [
         "sw-gateway-route"
-      ]
-    ]
-  },
-  {
-    "id": "sw-gateway-route",
-    "type": "switch",
-    "z": "tab-esp32-gateway",
-    "name": "Route Telemetry vs Samples",
-    "property": "topic",
-    "propertyType": "msg",
-    "rules": [
-      {
-        "t": "eq",
-        "v": "telemetry",
-        "vt": "str"
-      },
-      {
-        "t": "eq",
-        "v": "samples",
-        "vt": "str"
-      }
-    ],
-    "checkall": "true",
-    "repair": false,
-    "outputs": 2,
-    "x": 700,
-    "y": 140,
-    "wires": [
-      [
-        "http-post-telemetry"
-      ],
-      [
-        "http-post-samples"
       ]
     ]
   },
@@ -135,7 +102,7 @@
     "y": 100,
     "wires": [
       [
-        "dbg-telemetry-resp"
+        "fn-http-status-check-gw"
       ]
     ]
   },
@@ -159,7 +126,7 @@
     "y": 180,
     "wires": [
       [
-        "dbg-samples-resp"
+        "fn-http-status-check-gw"
       ]
     ]
   },
@@ -219,7 +186,7 @@
     "type": "function",
     "z": "tab-esp32-gateway",
     "name": "Build ESP32 CLI Command",
-    "func": "const body = msg.payload && typeof msg.payload === \"object\" ? msg.payload : {};\nconst command = typeof body.command === \"string\" ? body.command.trim() : \"\";\nconst deviceCode = typeof body.deviceCode === \"string\" && body.deviceCode.trim()\n    ? body.deviceCode.trim()\n    : (global.get(\"defaultDeviceCode\") || \"NL-HOLTER-01\");\n\nif (!command || command.length > 128) {\n    msg.statusCode = 400;\n    msg.headers = { \"Content-Type\": \"application/json\" };\n    msg.payload = { ok: false, forwarded: false, error: \"Invalid or missing command\" };\n    return [null, msg];\n}\n\n// Output 1: clean text frame broadcast to connected ESP32 WebSocket clients (no _session lock)\nconst wsMsg = { payload: command };\n\n// Output 2: HTTP JSON confirmation back to caller (Express backend or operator)\nmsg.statusCode = 200;\nmsg.headers = { \"Content-Type\": \"application/json\" };\nmsg.payload = {\n    ok: true,\n    forwarded: true,\n    command,\n    deviceCode\n};\nreturn [wsMsg, msg];",
+    "func": "function safeEqual(a, b) {\n    if (typeof a !== \"string\" || typeof b !== \"string\") return false;\n    const len = Math.max(a.length, b.length);\n    let diff = a.length ^ b.length;\n    for (let i = 0; i < len; i++) {\n        const ca = i < a.length ? a.charCodeAt(i) : 0;\n        const cb = i < b.length ? b.charCodeAt(i) : 0;\n        diff |= (ca ^ cb);\n    }\n    return diff === 0;\n}\n\nconst expectedSecret = String(global.get(\"ingestSecret\") || \"\").trim();\nif (!expectedSecret) {\n    msg.statusCode = 503;\n    msg.headers = { \"Content-Type\": \"application/json\" };\n    msg.payload = { ok: false, forwarded: false, error: \"NODERED_INGEST_SECRET_UNCONFIGURED\" };\n    return [null, msg];\n}\n\nconst providedSecret = msg.req && msg.req.headers ? msg.req.headers[\"x-nodered-secret\"] : undefined;\nif (!safeEqual(providedSecret, expectedSecret)) {\n    msg.statusCode = 401;\n    msg.headers = { \"Content-Type\": \"application/json\" };\n    msg.payload = { ok: false, forwarded: false, error: \"UNAUTHORIZED_NODERED_REQUEST\" };\n    return [null, msg];\n}\n\nconst rawRegex = global.get(\"deviceCodeRegex\");\nconst DEVICE_CODE_RE = rawRegex && typeof rawRegex.source === \"string\"\n    ? new RegExp(rawRegex.source, rawRegex.flags || \"\")\n    : /^[A-Za-z0-9][A-Za-z0-9._-]{1,39}$/;\n\nconst body = msg.payload && typeof msg.payload === \"object\" && !Array.isArray(msg.payload) ? msg.payload : {};\nconst rawDeviceCode = typeof body.deviceCode === \"string\" ? body.deviceCode.trim() : \"\";\nconst deviceCode = rawDeviceCode.toUpperCase();\nif (!deviceCode || !DEVICE_CODE_RE.test(deviceCode)) {\n    msg.statusCode = 400;\n    msg.headers = { \"Content-Type\": \"application/json\" };\n    msg.payload = { ok: false, forwarded: false, error: \"INVALID_DEVICE_CODE\" };\n    return [null, msg];\n}\n\nconst command = typeof body.command === \"string\" ? body.command.trim() : \"\";\nif (!command || command.length > 128 || /[\\r\\n\\0]/.test(command)) {\n    msg.statusCode = 400;\n    msg.headers = { \"Content-Type\": \"application/json\" };\n    msg.payload = { ok: false, forwarded: false, error: \"INVALID_COMMAND\" };\n    return [null, msg];\n}\n\nconst gwSessionByDevice = global.get(\"gwSessionByDevice\") || {};\nconst gwSessionsById = global.get(\"gwSessionsById\") || {};\nconst heartbeatTtlMs = Number(global.get(\"heartbeatTtlMs\")) || 30000;\n\nconst targetId = gwSessionByDevice[deviceCode];\nconst target = targetId ? gwSessionsById[targetId] : null;\nconst targetCode = target && typeof target.deviceCode === \"string\" ? target.deviceCode.trim().toUpperCase() : \"\";\nif (!target || target.authenticated !== true || !target._session || targetCode !== deviceCode) {\n    msg.statusCode = 404;\n    msg.headers = { \"Content-Type\": \"application/json\" };\n    msg.payload = { ok: false, forwarded: false, error: \"DEVICE_NOT_CONNECTED\", deviceCode };\n    return [null, msg];\n}\n\nconst now = Date.now();\nif (now - Number(target.lastSeenAt || 0) > heartbeatTtlMs) {\n    delete gwSessionsById[targetId];\n    if (gwSessionByDevice[deviceCode] === targetId) {\n        delete gwSessionByDevice[deviceCode];\n    }\n    const gwRxBySession = global.get(\"gwRxBySession\") || {};\n    delete gwRxBySession[targetId];\n    global.set(\"gwSessionsById\", gwSessionsById);\n    global.set(\"gwSessionByDevice\", gwSessionByDevice);\n    global.set(\"gwRxBySession\", gwRxBySession);\n\n    msg.statusCode = 409;\n    msg.headers = { \"Content-Type\": \"application/json\" };\n    msg.payload = { ok: false, forwarded: false, error: \"DEVICE_OFFLINE\", deviceCode };\n    return [null, msg];\n}\n\nlet cmdSeq = (Number(flow.get(\"cmdSeq\")) || 0) + 1;\nflow.set(\"cmdSeq\", cmdSeq);\nconst providedCmdId = typeof body.commandId === \"string\" ? body.commandId.trim() : \"\";\nconst commandId = providedCmdId && providedCmdId.length <= 128 && !/[\\r\\n\\0]/.test(providedCmdId)\n    ? providedCmdId\n    : (\"cmd-\" + now.toString(36) + \"-\" + String(cmdSeq));\n\nconst envelope = {\n    type: \"cmd\",\n    commandId,\n    deviceCode,\n    command,\n    idempotent: Boolean(body.idempotent),\n    issuedAt: new Date(now).toISOString()\n};\n\nconst wsMsg = {\n    payload: JSON.stringify(envelope),\n    _session: target._session\n};\n\nmsg.statusCode = 200;\nmsg.headers = { \"Content-Type\": \"application/json\" };\nmsg.payload = {\n    ok: true,\n    forwarded: true,\n    commandId,\n    deviceCode,\n    sessionSeq: target.sessionSeq,\n    command\n};\nreturn [wsMsg, msg];",
     "outputs": 2,
     "timeout": 0,
     "noerr": 0,
@@ -281,7 +248,7 @@
     "type": "function",
     "z": "tab-esp32-gateway",
     "name": "Format Gateway Status JSON",
-    "func": "let startedAt = flow.get(\"startedAt\");\nif (!startedAt) {\n    startedAt = Date.now();\n    flow.set(\"startedAt\", startedAt);\n}\nmsg.statusCode = 200;\nmsg.headers = { \"Content-Type\": \"application/json\" };\nmsg.payload = {\n    status: \"online\",\n    runtime: \"Node-RED\",\n    targetApi: (global.get(\"neurolinkApiUrl\") || \"http://127.0.0.1:4000\").replace(/\\/+$/, \"\"),\n    wsPath: \"/ws/hardware\",\n    defaultDeviceCode: global.get(\"defaultDeviceCode\") || \"NL-HOLTER-01\",\n    uptimeSec: Math.max(0, Math.round((Date.now() - startedAt) / 1000))\n};\nreturn msg;",
+    "func": "function safeEqual(a, b) {\n    if (typeof a !== \"string\" || typeof b !== \"string\") return false;\n    const len = Math.max(a.length, b.length);\n    let diff = a.length ^ b.length;\n    for (let i = 0; i < len; i++) {\n        const ca = i < a.length ? a.charCodeAt(i) : 0;\n        const cb = i < b.length ? b.charCodeAt(i) : 0;\n        diff |= (ca ^ cb);\n    }\n    return diff === 0;\n}\n\nconst expectedSecret = String(global.get(\"ingestSecret\") || \"\").trim();\nif (!expectedSecret) {\n    msg.statusCode = 503;\n    msg.headers = { \"Content-Type\": \"application/json\" };\n    msg.payload = { error: \"NODERED_INGEST_SECRET_UNCONFIGURED\" };\n    return msg;\n}\n\nconst providedSecret = msg.req && msg.req.headers ? msg.req.headers[\"x-nodered-secret\"] : undefined;\nif (!safeEqual(providedSecret, expectedSecret)) {\n    msg.statusCode = 401;\n    msg.headers = { \"Content-Type\": \"application/json\" };\n    msg.payload = { error: \"UNAUTHORIZED_NODERED_REQUEST\" };\n    return msg;\n}\n\nlet startedAt = flow.get(\"startedAt\");\nif (!startedAt) {\n    startedAt = Date.now();\n    flow.set(\"startedAt\", startedAt);\n}\n\nconst rawBootId = global.get(\"gatewayBootId\");\nconst gatewayBootId = typeof rawBootId === \"string\" && rawBootId.trim() ? rawBootId.trim() : null;\n\nconst now = Date.now();\nconst heartbeatTtlMs = Number(global.get(\"heartbeatTtlMs\")) || 30000;\nconst gwSessionsById = global.get(\"gwSessionsById\") || {};\nconst gwSessionByDevice = global.get(\"gwSessionByDevice\") || {};\n\nconst authenticatedDevices = [];\nconst sessionIds = Object.keys(gwSessionsById);\nfor (let i = 0; i < sessionIds.length; i++) {\n    const id = sessionIds[i];\n    const s = gwSessionsById[id];\n    if (\n        s &&\n        s.authenticated === true &&\n        typeof s.deviceCode === \"string\" &&\n        gwSessionByDevice[s.deviceCode] === id &&\n        now - Number(s.lastSeenAt || 0) <= heartbeatTtlMs\n    ) {\n        authenticatedDevices.push({\n            deviceCode: s.deviceCode,\n            lastSeenAt: s.lastSeenAt,\n            sessionSeq: s.sessionSeq,\n            status: s.status || \"ONLINE\"\n        });\n    }\n}\n\nmsg.statusCode = 200;\nmsg.headers = { \"Content-Type\": \"application/json\" };\nconst statusPayload = {\n    status: \"online\",\n    runtime: \"Node-RED\",\n    targetApi: (global.get(\"apiBaseUrl\") || global.get(\"neurolinkApiUrl\") || \"http://127.0.0.1:4000\").replace(/\\/+$/, \"\"),\n    wsPath: \"/ws/hardware\",\n    deviceAuthRequired: global.get(\"deviceAuthRequired\") !== false,\n    heartbeatTtlMs,\n    connectedDevices: authenticatedDevices.length,\n    authenticatedDevices,\n    uptimeSec: Math.max(0, Math.round((now - startedAt) / 1000))\n};\nif (gatewayBootId) {\n    statusPayload.gatewayBootId = gatewayBootId;\n}\nmsg.payload = statusPayload;\nreturn msg;",
     "outputs": 1,
     "timeout": 0,
     "noerr": 0,
@@ -318,26 +285,11 @@
     "wires": []
   },
   {
-    "id": "ws-in-alerts",
-    "type": "websocket in",
-    "z": "tab-edge-ai-alerts",
-    "name": "ESP32 Telemetry Stream",
-    "server": "ws-listener-hw",
-    "client": "",
-    "x": 150,
-    "y": 150,
-    "wires": [
-      [
-        "fn-eval-alerts"
-      ]
-    ]
-  },
-  {
     "id": "fn-eval-alerts",
     "type": "function",
     "z": "tab-edge-ai-alerts",
     "name": "Evaluate Edge AI, Battery & Lead-Off Rules",
-    "func": "const raw = msg.payload;\nconst buf = Buffer.isBuffer(raw) ? raw : null;\n\n// Ignore 197-byte binary EEG waveform frames\nif (buf && buf.length >= 197 && buf[0] === 0xA5 && buf[1] === 0xC2 && buf[2] === 0x11 && buf[3] === 0xD3) {\n    return null;\n}\n\nlet t = null;\nif (raw && typeof raw === \"object\" && !Buffer.isBuffer(raw)) {\n    t = raw;\n} else {\n    const text = buf ? buf.toString(\"utf8\").trim() : (typeof raw === \"string\" ? raw.trim() : \"\");\n    if (!text.startsWith(\"{\")) return null;\n    try {\n        t = JSON.parse(text);\n    } catch (_err) {\n        return null;\n    }\n}\n\nconst apiUrl = (global.get(\"neurolinkApiUrl\") || \"http://127.0.0.1:4000\").replace(/\\/+$/, \"\");\nconst secret = global.get(\"ingestSecret\") || \"neurolink-nodered-dev-secret\";\nconst deviceCode = t.deviceCode || t.device_code || global.get(\"hwActiveDeviceCode\") || global.get(\"defaultDeviceCode\") || \"NL-HOLTER-01\";\nconst now = Date.now();\nconst debounceMap = flow.get(\"alertDebounce\") || {};\nconst DEBOUNCE_MS = 30000;\n\nconst candidates = [];\n\nif (t.ai_state === \"STROKE_ALERT\") {\n    const rf = Number(t.ai_rf_prob ?? 0).toFixed(2);\n    const bsi = Number(t.ai_bsi ?? 0).toFixed(2);\n    const dar = Number(t.ai_dar ?? 0).toFixed(2);\n    candidates.push({\n        severity: \"CRITICAL\",\n        code: \"STROKE_ALERT\",\n        message: \"Edge AI phát hiện cảnh báo đột quỵ cấp (RF=\" + rf + \", BSI=\" + bsi + \", DAR=\" + dar + \").\"\n    });\n}\n\nconst vbatMv = Number(t.vbat_mv ?? 0);\nif (Number.isFinite(vbatMv) && vbatMv > 0 && vbatMv < 3450) {\n    const pct = Number(t.bat_pct ?? 0);\n    candidates.push({\n        severity: vbatMv < 3350 ? \"CRITICAL\" : \"WARNING\",\n        code: \"LOW_BATTERY\",\n        message: \"Pin thiết bị Holter thấp (\" + vbatMv + \" mV / \" + pct + \"%). Vui lòng sạc pin sớm.\"\n    });\n}\n\nconst loffMask = Number(t.loff_p ?? 0);\nif (Number.isFinite(loffMask) && loffMask > 0) {\n    candidates.push({\n        severity: \"WARNING\",\n        code: \"LEAD_OFF\",\n        message: \"Phát hiện tuột điện cực (Lead-Off mask: 0x\" + loffMask.toString(16).toUpperCase() + \").\"\n    });\n}\n\nconst outgoing = [];\nfor (const alert of candidates) {\n    const key = deviceCode + \":\" + alert.code;\n    const lastTs = debounceMap[key] || 0;\n    if (now - lastTs < DEBOUNCE_MS) continue;\n    debounceMap[key] = now;\n    outgoing.push({\n        topic: alert.severity,\n        url: apiUrl + \"/api/devices/ingest/alert\",\n        headers: {\n            \"x-nodered-secret\": secret,\n            \"Content-Type\": \"application/json\"\n        },\n        payload: {\n            deviceCode,\n            severity: alert.severity,\n            code: alert.code,\n            message: alert.message\n        }\n    });\n}\n\nflow.set(\"alertDebounce\", debounceMap);\nif (outgoing.length === 0) return null;\nreturn [outgoing];",
+    "func": "const raw = msg.payload;\nif (Buffer.isBuffer(raw)) return null;\n\nlet parsed = null;\nif (raw && typeof raw === \"object\") {\n    if (Array.isArray(raw)) return null;\n    parsed = raw;\n} else if (typeof raw === \"string\") {\n    const text = raw.trim();\n    if (!text.startsWith(\"{\")) return null;\n    try {\n        parsed = JSON.parse(text);\n    } catch (_err) {\n        return null;\n    }\n    if (!parsed || typeof parsed !== \"object\" || Array.isArray(parsed)) return null;\n} else {\n    return null;\n}\n\nlet t = parsed;\nif (Object.prototype.hasOwnProperty.call(parsed, \"telemetry\")) {\n    if (!parsed.telemetry || typeof parsed.telemetry !== \"object\" || Array.isArray(parsed.telemetry)) {\n        return null;\n    }\n    t = parsed.telemetry;\n}\n\nif (!t || typeof t !== \"object\" || Array.isArray(t)) {\n    return null;\n}\n\nconst apiUrl = (global.get(\"apiBaseUrl\") || global.get(\"neurolinkApiUrl\") || \"http://127.0.0.1:4000\").replace(/\\/+$/, \"\");\nconst secret = String(global.get(\"ingestSecret\") || \"\").trim();\nif (!secret) {\n    node.warn(\"NODERED_INGEST_SECRET missing — request dropped (fail closed)\");\n    return null;\n}\n\nconst rawRegex = global.get(\"deviceCodeRegex\");\nconst DEVICE_CODE_RE = rawRegex && typeof rawRegex.source === \"string\"\n    ? new RegExp(rawRegex.source, rawRegex.flags || \"\")\n    : /^[A-Za-z0-9][A-Za-z0-9._-]{1,39}$/;\n\nconst rawCode = msg.deviceCode || parsed.deviceCode || parsed.device_code || t.deviceCode || t.device_code;\nconst deviceCode = typeof rawCode === \"string\" ? rawCode.trim().toUpperCase() : \"\";\nif (!deviceCode || !DEVICE_CODE_RE.test(deviceCode)) {\n    node.warn(\"Alert evaluation dropped: missing or invalid deviceCode\");\n    return null;\n}\n\nconst now = Date.now();\nconst debounceMap = Object.assign({}, flow.get(\"alertDebounce\") || {});\nconst DEBOUNCE_MS = 30000;\n\nconst dbKeys = Object.keys(debounceMap);\nif (dbKeys.length > 200) {\n    for (let i = 0; i < dbKeys.length; i++) {\n        if (now - Number(debounceMap[dbKeys[i]] || 0) >= DEBOUNCE_MS * 4) {\n            delete debounceMap[dbKeys[i]];\n        }\n    }\n}\n\nconst candidates = [];\n\nif (t.ai_state === \"STROKE_ALERT\") {\n    const rf = Number(t.ai_rf_prob ?? 0).toFixed(2);\n    const bsi = Number(t.ai_bsi ?? 0).toFixed(2);\n    const dar = Number(t.ai_dar ?? 0).toFixed(2);\n    candidates.push({\n        severity: \"CRITICAL\",\n        code: \"STROKE_ALERT\",\n        message: \"Edge AI phát hiện cảnh báo đột quỵ cấp (RF=\" + rf + \", BSI=\" + bsi + \", DAR=\" + dar + \").\"\n    });\n}\n\nconst vbatMv = Number(t.vbat_mv ?? 0);\nif (Number.isFinite(vbatMv) && vbatMv > 0 && vbatMv < 3450) {\n    const pct = Number(t.bat_pct ?? 0);\n    candidates.push({\n        severity: vbatMv < 3350 ? \"CRITICAL\" : \"WARNING\",\n        code: \"LOW_BATTERY\",\n        message: \"Pin thiết bị Holter thấp (\" + vbatMv + \" mV / \" + pct + \"%). Vui lòng sạc pin sớm.\"\n    });\n}\n\nconst loffMask = Number(t.loff_p ?? 0);\nif (Number.isFinite(loffMask) && loffMask > 0) {\n    candidates.push({\n        severity: \"WARNING\",\n        code: \"LEAD_OFF\",\n        message: \"Phát hiện tuột điện cực (Lead-Off mask: 0x\" + loffMask.toString(16).toUpperCase() + \").\"\n    });\n}\n\nconst outgoing = [];\nfor (const alert of candidates) {\n    const key = deviceCode + \":\" + alert.code;\n    const lastTs = debounceMap[key] || 0;\n    if (now - lastTs < DEBOUNCE_MS) continue;\n    debounceMap[key] = now;\n    outgoing.push({\n        topic: alert.severity,\n        url: apiUrl + \"/api/devices/ingest/alert\",\n        headers: {\n            \"x-nodered-secret\": secret,\n            \"Content-Type\": \"application/json\"\n        },\n        payload: {\n            deviceCode,\n            severity: alert.severity,\n            code: alert.code,\n            message: alert.message\n        }\n    });\n}\n\nflow.set(\"alertDebounce\", debounceMap);\nif (outgoing.length === 0) return null;\nreturn [outgoing];",
     "outputs": 1,
     "timeout": 0,
     "noerr": 0,
@@ -403,7 +355,7 @@
     "y": 110,
     "wires": [
       [
-        "dbg-alert-crit"
+        "fn-http-status-check-alerts"
       ]
     ]
   },
@@ -427,7 +379,7 @@
     "y": 190,
     "wires": [
       [
-        "dbg-alert-warn"
+        "fn-http-status-check-alerts"
       ]
     ]
   },
@@ -476,21 +428,6 @@
     "wires": []
   },
   {
-    "id": "ws-in-epoch",
-    "type": "websocket in",
-    "z": "tab-qeeg-epoch",
-    "name": "ESP32 Binary Stream",
-    "server": "ws-listener-hw",
-    "client": "",
-    "x": 140,
-    "y": 140,
-    "wires": [
-      [
-        "fn-buffer-epoch"
-      ]
-    ]
-  },
-  {
     "id": "inj-flush-epoch",
     "type": "inject",
     "z": "tab-qeeg-epoch",
@@ -524,7 +461,7 @@
     "type": "function",
     "z": "tab-qeeg-epoch",
     "name": "Buffer 8-Ch EEG -> 4s CSV Epoch",
-    "func": "const apiUrl = (global.get(\"neurolinkApiUrl\") || \"http://127.0.0.1:4000\").replace(/\\/+$/, \"\");\nconst deviceCode = global.get(\"hwActiveDeviceCode\") || global.get(\"defaultDeviceCode\") || \"NL-HOLTER-01\";\nconst sampleRateSps = global.get(\"hwLastRateSps\") || 500;\nconst channelNames = [\"F3\", \"F4\", \"C3\", \"C4\", \"O1\", \"O2\", \"T3\", \"T4\"];\nconst targetSamples = Math.max(250, Math.round(sampleRateSps * 4)); // 4-second epoch\n\nlet buffer = flow.get(\"epochBuffer\") || [];\n\nif (msg.topic !== \"flush\") {\n    const raw = msg.payload;\n    if (!Buffer.isBuffer(raw) || raw.length < 197) return null;\n    if (raw[0] !== 0xA5 || raw[1] !== 0xC2 || raw[2] !== 0x11 || raw[3] !== 0xD3 || raw[196] !== 0x5A) {\n        return null;\n    }\n    for (let offset = 0; offset + 197 <= raw.length; offset += 197) {\n        if (\n            raw[offset] !== 0xA5 ||\n            raw[offset + 1] !== 0xC2 ||\n            raw[offset + 2] !== 0x11 ||\n            raw[offset + 3] !== 0xD3 ||\n            raw[offset + 196] !== 0x5A\n        ) {\n            break;\n        }\n        for (let s = 0; s < 6; s++) {\n            const row = [];\n            for (let ch = 0; ch < 8; ch++) {\n                const val = raw.readFloatLE(offset + 4 + (s * 8 + ch) * 4);\n                row.push(Number.isFinite(val) ? Number(val.toFixed(3)) : 0);\n            }\n            buffer.push(row);\n        }\n    }\n}\n\nconst ready = (msg.topic === \"flush\" && buffer.length >= 64) || buffer.length >= targetSamples;\nif (!ready) {\n    if (buffer.length > targetSamples * 2) {\n        buffer = buffer.slice(-targetSamples);\n    }\n    flow.set(\"epochBuffer\", buffer);\n    return null;\n}\n\nconst epoch = buffer.slice(0, targetSamples);\nflow.set(\"epochBuffer\", buffer.slice(epoch.length));\n\nconst headerLine = channelNames.join(\",\");\nconst csvLines = [headerLine];\nfor (let i = 0; i < epoch.length; i++) {\n    csvLines.push(epoch[i].join(\",\"));\n}\nconst csvFull = csvLines.join(\"\\n\");\nconst csvSummary = csvLines.slice(0, Math.min(csvLines.length, 61)).join(\"\\n\");\nconst durationSec = Number((epoch.length / sampleRateSps).toFixed(2));\n\nmsg.url = apiUrl + \"/api/qeeg/analyze-csv\";\nmsg.headers = { \"Content-Type\": \"application/json\" };\nmsg._epochMeta = {\n    deviceCode,\n    montage: \"neurolink6\",\n    sampleRateSps,\n    channelNames,\n    sampleCount: epoch.length,\n    durationSec,\n    csvSummary\n};\nmsg.payload = {\n    filename: deviceCode + \"_epoch_\" + Date.now() + \".csv\",\n    csvText: csvFull,\n    samplingRateHz: sampleRateSps,\n    clinicalCategory: \"HARDWARE_BCI\"\n};\nreturn msg;",
+    "func": "const qeegUrl = (global.get(\"qeegBaseUrl\") || global.get(\"apiBaseUrl\") || global.get(\"neurolinkApiUrl\") || \"http://127.0.0.1:4000\").replace(/\\/+$/, \"\");\nconst secret = String(global.get(\"ingestSecret\") || \"\").trim();\nif (!secret) {\n    node.warn(\"NODERED_INGEST_SECRET missing — request dropped (fail closed)\");\n    return null;\n}\n\nconst rawRegex = global.get(\"deviceCodeRegex\");\nconst DEVICE_CODE_RE = rawRegex && typeof rawRegex.source === \"string\"\n    ? new RegExp(rawRegex.source, rawRegex.flags || \"\")\n    : /^[A-Za-z0-9][A-Za-z0-9._-]{1,39}$/;\n\nfunction computeEffectiveWsRate(rawRate) {\n    const r = Number(rawRate);\n    if (!Number.isFinite(r) || r < 125 || r > 4000) {\n        return { valid: false, rawRateSps: r, decimationFactor: null, effectiveRateSps: null };\n    }\n    const decim = r > 500 ? Math.floor(r / 500) : 1;\n    return { valid: true, rawRateSps: Math.round(r), decimationFactor: decim, effectiveRateSps: Math.round(r / decim) };\n}\n\nconst channelNames = [\"F3\", \"F4\", \"C3\", \"C4\", \"O1\", \"O2\", \"T3\", \"T4\"];\nconst gwEpochByDevice = global.get(\"gwEpochByDevice\") || {};\nconst gwRateByDevice = global.get(\"gwRateByDevice\") || {};\nconst isFlush = msg.topic === \"flush\";\n\nfunction buildEpochRequest(deviceCode, entry, cleanEffectiveRate, rawRateSps, decimationFactor) {\n    const targetSamples = Math.round(cleanEffectiveRate * 4);\n    const flushMin = Math.min(64, targetSamples);\n    const ready = (isFlush && entry.buffer.length >= flushMin) || entry.buffer.length >= targetSamples;\n    if (!ready) {\n        if (entry.buffer.length > targetSamples * 2) {\n            entry.buffer = entry.buffer.slice(-targetSamples);\n        }\n        entry.rateMeta = { deviceCode, rawRateSps, decimationFactor, effectiveRateSps: cleanEffectiveRate };\n        return null;\n    }\n\n    const epoch = entry.buffer.slice(0, targetSamples);\n    const remaining = entry.buffer.slice(epoch.length);\n    const durationSec = Number((epoch.length / cleanEffectiveRate).toFixed(3));\n    if (epoch.length <= 0 || durationSec <= 0 || cleanEffectiveRate < 125 || cleanEffectiveRate > 4000) {\n        node.warn(\"Epoch validation failed for \" + deviceCode + \" — dropping invalid epoch\");\n        return null;\n    }\n\n    entry.buffer = remaining;\n    entry.rateMeta = { deviceCode, rawRateSps, decimationFactor, effectiveRateSps: cleanEffectiveRate };\n\n    const csvLines = [channelNames.join(\",\")];\n    for (let i = 0; i < epoch.length; i++) csvLines.push(epoch[i].join(\",\"));\n    const csvFull = csvLines.join(\"\\n\");\n    const csvSummary = csvLines.slice(0, Math.min(csvLines.length, 61)).join(\"\\n\");\n\n    return {\n        url: qeegUrl + \"/api/qeeg/analyze-csv\",\n        headers: { \"x-nodered-secret\": secret, \"Content-Type\": \"application/json\" },\n        _epochMeta: {\n            deviceCode,\n            montage: \"neurolink6\",\n            sampleRateSps: cleanEffectiveRate,\n            rawRateSps,\n            decimationFactor,\n            effectiveRateSps: cleanEffectiveRate,\n            channelNames,\n            sampleCount: epoch.length,\n            durationSec,\n            csvSummary\n        },\n        payload: {\n            filename: deviceCode + \"_epoch_\" + Date.now() + \".csv\",\n            csvText: csvFull,\n            samplingRateHz: cleanEffectiveRate,\n            clinicalCategory: \"HARDWARE_BCI\"\n        }\n    };\n}\n\nif (isFlush && !msg.deviceCode) {\n    const devCodes = Object.keys(gwEpochByDevice);\n    const out = [];\n    for (let i = 0; i < devCodes.length; i++) {\n        const dc = devCodes[i];\n        const normDc = typeof dc === \"string\" ? dc.trim().toUpperCase() : \"\";\n        if (!normDc || !DEVICE_CODE_RE.test(normDc)) continue;\n        const entry = gwEpochByDevice[dc];\n        if (!entry || !Array.isArray(entry.buffer) || entry.buffer.length === 0) continue;\n        const rateState = gwRateByDevice[normDc] || gwRateByDevice[dc];\n        if (rateState && rateState.invalid === true) continue;\n        const meta = entry.rateMeta || rateState;\n        if (!meta || !Number.isFinite(Number(meta.effectiveRateSps))) continue;\n        const er = Math.round(Number(meta.effectiveRateSps));\n        if (er < 125 || er > 4000) continue;\n        const rawR = Number.isFinite(Number(meta.rawRateSps)) ? Math.round(Number(meta.rawRateSps)) : er;\n        const dec = Number.isFinite(Number(meta.decimationFactor)) && Number(meta.decimationFactor) >= 1\n            ? Math.round(Number(meta.decimationFactor))\n            : 1;\n        const req = buildEpochRequest(normDc, entry, er, rawR, dec);\n        if (req) out.push(req);\n    }\n    global.set(\"gwEpochByDevice\", gwEpochByDevice);\n    if (out.length === 0) return null;\n    return [out];\n}\n\nconst rawCode = typeof msg.deviceCode === \"string\" ? msg.deviceCode.trim().toUpperCase() : \"\";\nif (!rawCode || !DEVICE_CODE_RE.test(rawCode)) {\n    node.warn(\"Epoch buffering dropped: missing or invalid deviceCode\");\n    return null;\n}\nconst deviceCode = rawCode;\n\nconst rateState = gwRateByDevice[deviceCode];\nif (rateState && rateState.invalid === true) {\n    node.warn(\"Epoch buffering rejected because rate is invalid for device=\" + deviceCode);\n    return null;\n}\n\nconst entry = gwEpochByDevice[deviceCode] && typeof gwEpochByDevice[deviceCode] === \"object\"\n    ? gwEpochByDevice[deviceCode]\n    : { buffer: [], rateMeta: null };\nif (!Array.isArray(entry.buffer)) entry.buffer = [];\nconst prevMeta = entry.rateMeta || null;\n\nlet cleanEffectiveRate = null;\nlet rawRateSps = null;\nlet decimationFactor = null;\n\nif (msg.effectiveRateSps !== undefined && msg.effectiveRateSps !== null) {\n    const er = Number(msg.effectiveRateSps);\n    if (Number.isFinite(er) && er >= 125 && er <= 4000) {\n        cleanEffectiveRate = Math.round(er);\n        rawRateSps = Number.isFinite(Number(msg.rawRateSps)) ? Math.round(Number(msg.rawRateSps)) : cleanEffectiveRate;\n        decimationFactor = Number.isFinite(Number(msg.decimationFactor)) && Number(msg.decimationFactor) >= 1\n            ? Math.round(Number(msg.decimationFactor))\n            : 1;\n    }\n} else if (isFlush && prevMeta && Number.isFinite(Number(prevMeta.effectiveRateSps))) {\n    cleanEffectiveRate = Math.round(Number(prevMeta.effectiveRateSps));\n    rawRateSps = prevMeta.rawRateSps || cleanEffectiveRate;\n    decimationFactor = prevMeta.decimationFactor || 1;\n} else if (rateState && rateState.effectiveRateSps !== undefined && rateState.effectiveRateSps !== null) {\n    const ge = Number(rateState.effectiveRateSps);\n    if (Number.isFinite(ge) && ge >= 125 && ge <= 4000) {\n        cleanEffectiveRate = Math.round(ge);\n        rawRateSps = Number.isFinite(Number(rateState.rawRateSps)) ? Math.round(Number(rateState.rawRateSps)) : cleanEffectiveRate;\n        decimationFactor = Number.isFinite(Number(rateState.decimationFactor)) && Number(rateState.decimationFactor) >= 1\n            ? Math.round(Number(rateState.decimationFactor))\n            : 1;\n    }\n} else if (rateState && rateState.rawRateSps !== undefined && rateState.rawRateSps !== null) {\n    const computed = computeEffectiveWsRate(rateState.rawRateSps);\n    if (computed.valid) {\n        cleanEffectiveRate = computed.effectiveRateSps;\n        rawRateSps = computed.rawRateSps;\n        decimationFactor = computed.decimationFactor;\n    }\n}\n\nif (cleanEffectiveRate === null || cleanEffectiveRate < 125 || cleanEffectiveRate > 4000) {\n    node.warn(\"Invalid or missing effectiveRateSps for \" + deviceCode + \" — epoch buffering skipped\");\n    return null;\n}\n\nif (entry.buffer.length > 0 && prevMeta && Number.isFinite(prevMeta.effectiveRateSps) && prevMeta.effectiveRateSps !== cleanEffectiveRate) {\n    node.warn(\"Effective sample rate changed mid-buffer for \" + deviceCode + \" (\" + prevMeta.effectiveRateSps + \" -> \" + cleanEffectiveRate + \"); discarding mismatched segment\");\n    entry.buffer = [];\n}\n\nif (!isFlush) {\n    if (msg.topic === \"decoded_samples\") {\n        if (!Array.isArray(msg.samples) || msg.samples.length === 0) return null;\n        for (let i = 0; i < msg.samples.length; i++) {\n            const row = msg.samples[i];\n            if (!Array.isArray(row) || row.length !== 8) {\n                node.warn(\"Rejected decoded_samples row with invalid channel count\");\n                return null;\n            }\n            for (let ch = 0; ch < 8; ch++) {\n                if (typeof row[ch] !== \"number\" || !Number.isFinite(row[ch])) {\n                    node.warn(\"Rejected decoded_samples row with non-finite value\");\n                    return null;\n                }\n            }\n        }\n        for (let i = 0; i < msg.samples.length; i++) entry.buffer.push(msg.samples[i].slice());\n    } else if (Buffer.isBuffer(msg.payload)) {\n        const raw = msg.payload;\n        if (raw.length < 197) return null;\n        let offset = 0;\n        let added = 0;\n        while (offset + 197 <= raw.length) {\n            if (raw[offset] === 0xA5 && raw[offset + 1] === 0xC2 && raw[offset + 2] === 0x11 && raw[offset + 3] === 0xD3 && raw[offset + 196] === 0x5A) {\n                let allFinite = true;\n                const frameRows = [];\n                for (let s = 0; s < 6; s++) {\n                    const row = [];\n                    for (let ch = 0; ch < 8; ch++) {\n                        const val = raw.readFloatLE(offset + 4 + (s * 8 + ch) * 4);\n                        if (!Number.isFinite(val)) { allFinite = false; break; }\n                        row.push(Number(val.toFixed(3)));\n                    }\n                    if (!allFinite) break;\n                    frameRows.push(row);\n                }\n                if (allFinite) {\n                    for (let r = 0; r < frameRows.length; r++) { entry.buffer.push(frameRows[r]); added++; }\n                    offset += 197;\n                    continue;\n                }\n                offset += 1;\n                continue;\n            }\n            offset += 1;\n        }\n        if (added === 0) return null;\n    } else {\n        return null;\n    }\n}\n\ngwEpochByDevice[deviceCode] = entry;\nconst req = buildEpochRequest(deviceCode, entry, cleanEffectiveRate, rawRateSps, decimationFactor);\nglobal.set(\"gwEpochByDevice\", gwEpochByDevice);\nreturn req;",
     "outputs": 1,
     "timeout": 0,
     "noerr": 0,
@@ -559,7 +496,7 @@
     "y": 160,
     "wires": [
       [
-        "fn-wrap-epoch"
+        "fn-http-status-check"
       ]
     ]
   },
@@ -568,7 +505,7 @@
     "type": "function",
     "z": "tab-qeeg-epoch",
     "name": "Package Epoch + qEEG Result",
-    "func": "const apiUrl = (global.get(\"neurolinkApiUrl\") || \"http://127.0.0.1:4000\").replace(/\\/+$/, \"\");\nconst secret = global.get(\"ingestSecret\") || \"neurolink-nodered-dev-secret\";\nconst meta = msg._epochMeta || {\n    deviceCode: global.get(\"defaultDeviceCode\") || \"NL-HOLTER-01\",\n    montage: \"neurolink6\",\n    sampleRateSps: 500,\n    channelNames: [\"F3\", \"F4\", \"C3\", \"C4\", \"O1\", \"O2\", \"T3\", \"T4\"],\n    sampleCount: 0,\n    durationSec: 4,\n    csvSummary: \"\"\n};\n\nmsg.url = apiUrl + \"/api/devices/ingest/epoch\";\nmsg.headers = {\n    \"x-nodered-secret\": secret,\n    \"Content-Type\": \"application/json\"\n};\nmsg.payload = {\n    deviceCode: meta.deviceCode,\n    title: \"Node-RED 4s qEEG Epoch (\" + meta.deviceCode + \")\",\n    montage: meta.montage,\n    sampleRateSps: meta.sampleRateSps,\n    channelNames: meta.channelNames,\n    sampleCount: Math.max(1, Number(meta.sampleCount) || 1),\n    durationSec: Math.max(0.01, Number(meta.durationSec) || 4),\n    csvSummary: meta.csvSummary,\n    qeegResultJson: msg.payload\n};\nreturn msg;",
+    "func": "const apiUrl = (global.get(\"apiBaseUrl\") || global.get(\"neurolinkApiUrl\") || \"http://127.0.0.1:4000\").replace(/\\/+$/, \"\");\nconst secret = String(global.get(\"ingestSecret\") || \"\").trim();\nif (!secret) {\n    node.warn(\"NODERED_INGEST_SECRET missing — request dropped (fail closed)\");\n    return null;\n}\n\nif (msg.error) {\n    const errCode = String(msg.error.code || msg.error.message || \"HTTP_ERROR\").slice(0, 80);\n    node.error(\"qEEG analyze-csv request error: \" + errCode);\n    return null;\n}\n\nif (typeof msg.statusCode !== \"number\" || msg.statusCode < 200 || msg.statusCode >= 300) {\n    node.error(\"qEEG analyze-csv rejected with HTTP status=\" + String(msg.statusCode ?? \"none\"));\n    return null;\n}\n\nconst body = msg.payload;\nif (!body || typeof body !== \"object\" || Array.isArray(body) || typeof body.error === \"string\" || body.error) {\n    const errDetail = body && typeof body.error === \"string\" ? body.error.slice(0, 80) : \"INVALID_QEEG_RESPONSE\";\n    node.error(\"qEEG analyze-csv returned invalid payload: \" + errDetail);\n    return null;\n}\n\nconst VALID_PROVENANCE = [\"PYTHON_QEEG\", \"TS_DSP_FALLBACK\", \"DEGRADED\"];\nconst hasProv = Object.prototype.hasOwnProperty.call(body, \"provenance\") && body.provenance !== undefined && body.provenance !== null;\nlet provenance = null;\nif (hasProv) {\n    const rawProv = typeof body.provenance === \"string\" ? body.provenance.trim() : \"\";\n    if (!VALID_PROVENANCE.includes(rawProv)) {\n        node.error(\"qEEG analyze-csv rejected provenance=\" + String(rawProv || \"INVALID\").slice(0, 40));\n        return null;\n    }\n    provenance = rawProv;\n} else {\n    if (body.status === \"ERROR\" || body.ok === false) {\n        node.error(\"qEEG analyze-csv returned error status\");\n        return null;\n    }\n    if (body.engineSource === \"ts_dsp_fallback\") {\n        provenance = \"TS_DSP_FALLBACK\";\n    } else if (body.degraded === true) {\n        provenance = \"DEGRADED\";\n    } else {\n        provenance = \"PYTHON_QEEG\";\n    }\n}\n\nconst engineSource = typeof body.engineSource === \"string\" && body.engineSource.trim()\n    ? body.engineSource.trim()\n    : (provenance === \"PYTHON_QEEG\" ? \"python_qeeg_service\" : \"ts_dsp_fallback\");\nconst degraded = Boolean(\n    body.degraded ||\n    provenance === \"TS_DSP_FALLBACK\" ||\n    provenance === \"DEGRADED\" ||\n    engineSource === \"ts_dsp_fallback\"\n);\n\nconst rawRegex = global.get(\"deviceCodeRegex\");\nconst DEVICE_CODE_RE = rawRegex && typeof rawRegex.source === \"string\"\n    ? new RegExp(rawRegex.source, rawRegex.flags || \"\")\n    : /^[A-Za-z0-9][A-Za-z0-9._-]{1,39}$/;\n\nconst meta = msg._epochMeta;\nconst deviceCode = meta && typeof meta.deviceCode === \"string\" ? meta.deviceCode.trim().toUpperCase() : \"\";\nif (\n    !meta ||\n    typeof meta !== \"object\" ||\n    Array.isArray(meta) ||\n    !deviceCode ||\n    !DEVICE_CODE_RE.test(deviceCode) ||\n    !Number.isFinite(Number(meta.sampleRateSps)) ||\n    Number(meta.sampleRateSps) < 125 ||\n    Number(meta.sampleRateSps) > 4000 ||\n    !Number.isFinite(Number(meta.sampleCount)) ||\n    Number(meta.sampleCount) <= 0 ||\n    !Number.isFinite(Number(meta.durationSec)) ||\n    Number(meta.durationSec) <= 0 ||\n    !Array.isArray(meta.channelNames) ||\n    meta.channelNames.length !== 8\n) {\n    node.error(\"qEEG epoch metadata missing or invalid — skipping persist\");\n    return null;\n}\n\nreturn {\n    topic: \"epoch\",\n    url: apiUrl + \"/api/devices/ingest/epoch\",\n    headers: {\n        \"x-nodered-secret\": secret,\n        \"Content-Type\": \"application/json\"\n    },\n    payload: {\n        deviceCode,\n        title: \"Node-RED 4s qEEG Epoch (\" + deviceCode + \")\",\n        montage: meta.montage || \"neurolink6\",\n        sampleRateSps: Number(meta.sampleRateSps),\n        channelNames: meta.channelNames.slice(),\n        sampleCount: Number(meta.sampleCount),\n        durationSec: Number(meta.durationSec),\n        csvSummary: typeof meta.csvSummary === \"string\" ? meta.csvSummary : \"\",\n        provenance,\n        degraded,\n        engineSource,\n        qeegResultJson: body\n    }\n};",
     "outputs": 1,
     "timeout": 0,
     "noerr": 0,
@@ -603,7 +540,7 @@
     "y": 160,
     "wires": [
       [
-        "dbg-epoch-resp"
+        "fn-http-status-check-epoch"
       ]
     ]
   },
@@ -726,7 +663,7 @@
     "type": "function",
     "z": "tab-esp32-simulator",
     "name": "Synthesize ESP32 Telemetry + 8ch Waveforms + Alerts",
-    "func": "const scenario = String(msg.payload || \"normal\");\nconst apiUrl = (global.get(\"neurolinkApiUrl\") || \"http://127.0.0.1:4000\").replace(/\\/+$/, \"\");\nconst secret = global.get(\"ingestSecret\") || \"neurolink-nodered-dev-secret\";\nconst deviceCode = global.get(\"defaultDeviceCode\") || \"NL-HOLTER-01\";\nconst headers = {\n    \"x-nodered-secret\": secret,\n    \"Content-Type\": \"application/json\"\n};\n\nconst sampleRateSps = 500;\nconst nSamples = 250; // 0.5s realistic burst @ 500 Hz\nconst samples = [];\n\nfor (let i = 0; i < nSamples; i++) {\n    const t = i / sampleRateSps;\n    const row = [];\n    for (let ch = 0; ch < 8; ch++) {\n        const isLeft = ch % 2 === 0;\n        const isOccipital = ch === 4 || ch === 5;\n        let val = 0;\n        if (scenario === \"stroke_alert\" && isLeft) {\n            val = 52 * Math.sin(2 * Math.PI * 2.2 * t + ch * 0.3)\n                + 11 * Math.sin(2 * Math.PI * 4.5 * t)\n                + (Math.random() - 0.5) * 4;\n        } else {\n            const alphaAmp = isOccipital ? 20 : 11;\n            val = alphaAmp * Math.sin(2 * Math.PI * 10.0 * t + ch * 0.25)\n                + 5.5 * Math.sin(2 * Math.PI * 6.0 * t + ch * 0.5)\n                + 2.5 * Math.sin(2 * Math.PI * 20.0 * t)\n                + (Math.random() - 0.5) * 2.5;\n        }\n        row.push(Number(val.toFixed(3)));\n    }\n    samples.push(row);\n}\n\nlet telemetry = {\n    type: \"telemetry\",\n    fw: \"V3.0.0\",\n    mode: \"EEG\",\n    rate_sps: sampleRateSps,\n    pga: 24,\n    sps: 499.8,\n    sd_rec: true,\n    markers: 1,\n    usb_only: false,\n    vbat_mv: 3920,\n    bat_pct: 84,\n    loff_p: 0,\n    ai_state: \"NORMAL\",\n    ai_rf_prob: 0.09,\n    ai_lr_prob: 0.07,\n    ai_bsi: 0.15,\n    ai_dar: 1.38,\n    ai_usable_ch: 8\n};\n\nlet alertMsg = null;\n\nif (scenario === \"stroke_alert\") {\n    telemetry = {\n        ...telemetry,\n        vbat_mv: 3810,\n        bat_pct: 72,\n        ai_state: \"STROKE_ALERT\",\n        ai_rf_prob: 0.91,\n        ai_lr_prob: 0.87,\n        ai_bsi: 0.68,\n        ai_dar: 5.42\n    };\n    alertMsg = {\n        url: apiUrl + \"/api/devices/ingest/alert\",\n        headers,\n        payload: {\n            deviceCode,\n            severity: \"CRITICAL\",\n            code: \"STROKE_ALERT\",\n            message: \"[Node-RED Sim] Cảnh báo đột quỵ cấp: bất đối xứng Delta bán cầu trái (RF=0.91, BSI=0.68, DAR=5.42).\"\n        }\n    };\n} else if (scenario === \"low_battery\") {\n    telemetry = {\n        ...telemetry,\n        vbat_mv: 3380,\n        bat_pct: 12,\n        sd_rec: false\n    };\n    alertMsg = {\n        url: apiUrl + \"/api/devices/ingest/alert\",\n        headers,\n        payload: {\n            deviceCode,\n            severity: \"WARNING\",\n            code: \"LOW_BATTERY\",\n            message: \"[Node-RED Sim] Pin Holter giảm xuống 3.38V (12%). Khuyến nghị sạc pin ngay.\"\n        }\n    };\n}\n\nconst telemetryMsg = {\n    url: apiUrl + \"/api/devices/ingest/telemetry\",\n    headers,\n    payload: {\n        deviceCode,\n        source: \"NODERED\",\n        telemetry\n    }\n};\n\nconst samplesMsg = {\n    url: apiUrl + \"/api/devices/ingest/samples\",\n    headers,\n    payload: {\n        deviceCode,\n        montage: \"neurolink6\",\n        sampleRateSps,\n        source: \"NODERED\",\n        samples\n    }\n};\n\nreturn [telemetryMsg, samplesMsg, alertMsg];",
+    "func": "const scenario = String(msg.payload || \"normal\");\nconst apiUrl = (global.get(\"apiBaseUrl\") || global.get(\"neurolinkApiUrl\") || \"http://127.0.0.1:4000\").replace(/\\/+$/, \"\");\nconst secret = String(global.get(\"ingestSecret\") || \"\").trim();\nif (!secret) {\n    node.warn(\"NODERED_INGEST_SECRET missing — request dropped (fail closed)\");\n    return null;\n}\nconst rawRegex = global.get(\"deviceCodeRegex\");\nconst DEVICE_CODE_RE = rawRegex && typeof rawRegex.source === \"string\"\n    ? new RegExp(rawRegex.source, rawRegex.flags || \"\")\n    : /^[A-Za-z0-9][A-Za-z0-9._-]{1,39}$/;\nconst requestedCode = typeof msg.deviceCode === \"string\"\n    ? msg.deviceCode.trim().toUpperCase()\n    : (typeof global.get(\"simDeviceCode\") === \"string\" ? String(global.get(\"simDeviceCode\")).trim().toUpperCase() : \"\");\nconst deviceCode = DEVICE_CODE_RE.test(requestedCode) ? requestedCode : \"NL-SIM-001\";\nconst headers = {\n    \"x-nodered-secret\": secret,\n    \"Content-Type\": \"application/json\"\n};\n\nconst sampleRateSps = 500;\nconst nSamples = 250; // 0.5s realistic burst @ 500 Hz\nconst samples = [];\n\nfor (let i = 0; i < nSamples; i++) {\n    const t = i / sampleRateSps;\n    const row = [];\n    for (let ch = 0; ch < 8; ch++) {\n        const isLeft = ch % 2 === 0;\n        const isOccipital = ch === 4 || ch === 5;\n        let val = 0;\n        if (scenario === \"stroke_alert\" && isLeft) {\n            val = 52 * Math.sin(2 * Math.PI * 2.2 * t + ch * 0.3)\n                + 11 * Math.sin(2 * Math.PI * 4.5 * t)\n                + (Math.random() - 0.5) * 4;\n        } else {\n            const alphaAmp = isOccipital ? 20 : 11;\n            val = alphaAmp * Math.sin(2 * Math.PI * 10.0 * t + ch * 0.25)\n                + 5.5 * Math.sin(2 * Math.PI * 6.0 * t + ch * 0.5)\n                + 2.5 * Math.sin(2 * Math.PI * 20.0 * t)\n                + (Math.random() - 0.5) * 2.5;\n        }\n        row.push(Number(val.toFixed(3)));\n    }\n    samples.push(row);\n}\n\nlet telemetry = {\n    type: \"telemetry\",\n    fw: \"V3.0.0\",\n    mode: \"EEG\",\n    rate_sps: sampleRateSps,\n    pga: 24,\n    sps: 499.8,\n    sd_rec: true,\n    markers: 1,\n    usb_only: false,\n    vbat_mv: 3920,\n    bat_pct: 84,\n    loff_p: 0,\n    ai_state: \"NORMAL\",\n    ai_rf_prob: 0.09,\n    ai_lr_prob: 0.07,\n    ai_bsi: 0.15,\n    ai_dar: 1.38,\n    ai_usable_ch: 8\n};\n\nlet alertMsg = null;\n\nif (scenario === \"stroke_alert\") {\n    telemetry = {\n        ...telemetry,\n        vbat_mv: 3810,\n        bat_pct: 72,\n        ai_state: \"STROKE_ALERT\",\n        ai_rf_prob: 0.91,\n        ai_lr_prob: 0.87,\n        ai_bsi: 0.68,\n        ai_dar: 5.42\n    };\n    alertMsg = {\n        url: apiUrl + \"/api/devices/ingest/alert\",\n        headers,\n        payload: {\n            deviceCode,\n            severity: \"CRITICAL\",\n            code: \"STROKE_ALERT\",\n            message: \"[Node-RED Sim] Cảnh báo đột quỵ cấp: bất đối xứng Delta bán cầu trái (RF=0.91, BSI=0.68, DAR=5.42).\"\n        }\n    };\n} else if (scenario === \"low_battery\") {\n    telemetry = {\n        ...telemetry,\n        vbat_mv: 3380,\n        bat_pct: 12,\n        sd_rec: false\n    };\n    alertMsg = {\n        url: apiUrl + \"/api/devices/ingest/alert\",\n        headers,\n        payload: {\n            deviceCode,\n            severity: \"WARNING\",\n            code: \"LOW_BATTERY\",\n            message: \"[Node-RED Sim] Pin Holter giảm xuống 3.38V (12%). Khuyến nghị sạc pin ngay.\"\n        }\n    };\n}\n\nconst telemetryMsg = {\n    url: apiUrl + \"/api/devices/ingest/telemetry\",\n    headers,\n    payload: {\n        deviceCode,\n        source: \"NODERED\",\n        telemetry\n    }\n};\n\nconst samplesMsg = {\n    url: apiUrl + \"/api/devices/ingest/samples\",\n    headers,\n    payload: {\n        deviceCode,\n        montage: \"neurolink6\",\n        sampleRateSps,\n        source: \"NODERED\",\n        samples\n    }\n};\n\nreturn [telemetryMsg, samplesMsg, alertMsg];",
     "outputs": 3,
     "timeout": 0,
     "noerr": 0,
@@ -767,7 +704,7 @@
     "y": 120,
     "wires": [
       [
-        "dbg-sim-out"
+        "fn-http-status-check-sim"
       ]
     ]
   },
@@ -791,7 +728,7 @@
     "y": 200,
     "wires": [
       [
-        "dbg-sim-out"
+        "fn-http-status-check-sim"
       ]
     ]
   },
@@ -815,7 +752,7 @@
     "y": 280,
     "wires": [
       [
-        "dbg-sim-out"
+        "fn-http-status-check-sim"
       ]
     ]
   },
@@ -835,5 +772,608 @@
     "x": 1120,
     "y": 200,
     "wires": []
+  },
+  {
+    "id": "sw-gateway-route",
+    "type": "switch",
+    "z": "tab-esp32-gateway",
+    "name": "Route Gateway Frames",
+    "property": "topic",
+    "propertyType": "msg",
+    "rules": [
+      {
+        "t": "eq",
+        "v": "telemetry",
+        "vt": "str"
+      },
+      {
+        "t": "eq",
+        "v": "samples",
+        "vt": "str"
+      },
+      {
+        "t": "eq",
+        "v": "verify_auth",
+        "vt": "str"
+      },
+      {
+        "t": "eq",
+        "v": "heartbeat",
+        "vt": "str"
+      },
+      {
+        "t": "eq",
+        "v": "ack",
+        "vt": "str"
+      },
+      {
+        "t": "eq",
+        "v": "ws_reply",
+        "vt": "str"
+      }
+    ],
+    "checkall": "true",
+    "repair": false,
+    "outputs": 6,
+    "x": 700,
+    "y": 140,
+    "wires": [
+      [
+        "http-post-telemetry",
+        "fn-fanout-alerts"
+      ],
+      [
+        "http-post-samples",
+        "fn-fanout-epoch"
+      ],
+      [
+        "http-post-verify-auth"
+      ],
+      [
+        "http-post-heartbeat"
+      ],
+      [
+        "http-post-command-ack"
+      ],
+      [
+        "ws-out-gateway-reply"
+      ]
+    ]
+  },
+  {
+    "id": "fn-fanout-alerts",
+    "type": "function",
+    "z": "tab-esp32-gateway",
+    "name": "Clone Telemetry for Alerts",
+    "func": "const p = msg.payload;\nif (!p || typeof p !== \"object\" || !p.telemetry || typeof p.telemetry !== \"object\") {\n    return null;\n}\nreturn {\n    topic: \"raw_telemetry\",\n    deviceCode: p.deviceCode,\n    payload: JSON.parse(JSON.stringify(p.telemetry))\n};",
+    "outputs": 1,
+    "timeout": 0,
+    "noerr": 0,
+    "initialize": "",
+    "finalize": "",
+    "libs": [],
+    "x": 710,
+    "y": 210,
+    "wires": [
+      [
+        "link-out-alerts"
+      ]
+    ]
+  },
+  {
+    "id": "fn-fanout-epoch",
+    "type": "function",
+    "z": "tab-esp32-gateway",
+    "name": "Clone Samples for Epoch",
+    "func": "const p = msg.payload;\nif (!p || typeof p !== \"object\" || !Array.isArray(p.samples) || p.samples.length === 0) {\n    return null;\n}\nconst rm = msg._rateMeta && typeof msg._rateMeta === \"object\" ? msg._rateMeta : {};\nconst effectiveRateSps = Number.isFinite(Number(rm.effectiveRateSps)) ? Number(rm.effectiveRateSps) : Number(p.sampleRateSps);\nreturn {\n    topic: \"decoded_samples\",\n    deviceCode: p.deviceCode,\n    rawRateSps: Number.isFinite(Number(rm.rawRateSps)) ? Number(rm.rawRateSps) : effectiveRateSps,\n    decimationFactor: Number.isFinite(Number(rm.decimationFactor)) ? Number(rm.decimationFactor) : 1,\n    effectiveRateSps,\n    samples: p.samples.map(r => r.slice())\n};",
+    "outputs": 1,
+    "timeout": 0,
+    "noerr": 0,
+    "initialize": "",
+    "finalize": "",
+    "libs": [],
+    "x": 710,
+    "y": 250,
+    "wires": [
+      [
+        "link-out-epoch"
+      ]
+    ]
+  },
+  {
+    "id": "link-out-alerts",
+    "type": "link out",
+    "z": "tab-esp32-gateway",
+    "name": "To Alerts Evaluator",
+    "mode": "link",
+    "links": [
+      "link-in-alerts"
+    ],
+    "x": 920,
+    "y": 210,
+    "wires": []
+  },
+  {
+    "id": "link-out-epoch",
+    "type": "link out",
+    "z": "tab-esp32-gateway",
+    "name": "To qEEG Epoch Buffer",
+    "mode": "link",
+    "links": [
+      "link-in-epoch"
+    ],
+    "x": 920,
+    "y": 250,
+    "wires": []
+  },
+  {
+    "id": "fn-http-status-check-gw",
+    "type": "function",
+    "z": "tab-esp32-gateway",
+    "name": "Check HTTP Status (Gateway)",
+    "func": "const rawUrl = String(msg.url || \"unknown\").split(\"?\")[0];\nconst pathOnly = rawUrl.replace(/^https?:\\/\\/[^/]+/i, \"\") || \"unknown\";\nconst status = msg.statusCode;\nif (msg.error || typeof status !== \"number\" || status < 200 || status >= 300) {\n    const errCode = msg.error && (msg.error.code || msg.error.message)\n        ? String(msg.error.code || msg.error.message).slice(0, 80)\n        : \"HTTP_STATUS_\" + String(status ?? \"UNKNOWN\");\n    node.error(\"HTTP request failed [\" + pathOnly + \"] status=\" + String(status ?? \"none\") + \" err=\" + errCode);\n    return null;\n}\nif (!msg.payload || typeof msg.payload !== \"object\" || Array.isArray(msg.payload) || typeof msg.payload.error === \"string\") {\n    const errDetail = msg.payload && typeof msg.payload.error === \"string\" ? msg.payload.error.slice(0, 80) : \"INVALID_JSON_BODY\";\n    node.error(\"HTTP response body invalid [\" + pathOnly + \"] detail=\" + errDetail);\n    return null;\n}\nif (msg.topic === \"samples\") return [null, msg];\nif (msg.topic === \"telemetry\") return [msg, null];\nreturn null;",
+    "outputs": 2,
+    "timeout": 0,
+    "noerr": 0,
+    "initialize": "",
+    "finalize": "",
+    "libs": [],
+    "x": 1130,
+    "y": 140,
+    "wires": [
+      [
+        "dbg-telemetry-resp"
+      ],
+      [
+        "dbg-samples-resp"
+      ]
+    ]
+  },
+  {
+    "id": "catch-gateway",
+    "type": "catch",
+    "z": "tab-esp32-gateway",
+    "name": "Catch Gateway Errors",
+    "scope": null,
+    "uncaught": false,
+    "x": 140,
+    "y": 540,
+    "wires": [
+      [
+        "fn-catch-gateway"
+      ]
+    ]
+  },
+  {
+    "id": "fn-catch-gateway",
+    "type": "function",
+    "z": "tab-esp32-gateway",
+    "name": "Safe Error Log (Gateway)",
+    "func": "const err = msg.error || {};\nconst src = err.source || {};\nconst nodeId = src.id || \"unknown\";\nconst nodeName = src.name || src.type || \"unknown\";\nconst errMsg = String(err.message || err.code || \"Unhandled flow error\").slice(0, 160);\nnode.error(\"Flow error in [\" + nodeId + \" / \" + nodeName + \"]: \" + errMsg);\nreturn null;",
+    "outputs": 0,
+    "timeout": 0,
+    "noerr": 0,
+    "initialize": "",
+    "finalize": "",
+    "libs": [],
+    "x": 410,
+    "y": 540,
+    "wires": []
+  },
+  {
+    "id": "link-in-alerts",
+    "type": "link in",
+    "z": "tab-edge-ai-alerts",
+    "name": "From Gateway Telemetry",
+    "links": [
+      "link-out-alerts"
+    ],
+    "x": 150,
+    "y": 150,
+    "wires": [
+      [
+        "fn-eval-alerts"
+      ]
+    ]
+  },
+  {
+    "id": "fn-http-status-check-alerts",
+    "type": "function",
+    "z": "tab-edge-ai-alerts",
+    "name": "Check HTTP Status (Alerts)",
+    "func": "const rawUrl = String(msg.url || \"unknown\").split(\"?\")[0];\nconst pathOnly = rawUrl.replace(/^https?:\\/\\/[^/]+/i, \"\") || \"unknown\";\nconst status = msg.statusCode;\nif (msg.error || typeof status !== \"number\" || status < 200 || status >= 300) {\n    const errCode = msg.error && (msg.error.code || msg.error.message)\n        ? String(msg.error.code || msg.error.message).slice(0, 80)\n        : \"HTTP_STATUS_\" + String(status ?? \"UNKNOWN\");\n    node.error(\"HTTP request failed [\" + pathOnly + \"] status=\" + String(status ?? \"none\") + \" err=\" + errCode);\n    return null;\n}\nif (!msg.payload || typeof msg.payload !== \"object\" || Array.isArray(msg.payload) || typeof msg.payload.error === \"string\") {\n    const errDetail = msg.payload && typeof msg.payload.error === \"string\" ? msg.payload.error.slice(0, 80) : \"INVALID_JSON_BODY\";\n    node.error(\"HTTP response body invalid [\" + pathOnly + \"] detail=\" + errDetail);\n    return null;\n}\nreturn msg.topic === \"CRITICAL\" ? [msg, null] : [null, msg];",
+    "outputs": 2,
+    "timeout": 0,
+    "noerr": 0,
+    "initialize": "",
+    "finalize": "",
+    "libs": [],
+    "x": 1150,
+    "y": 150,
+    "wires": [
+      [
+        "dbg-alert-crit"
+      ],
+      [
+        "dbg-alert-warn"
+      ]
+    ]
+  },
+  {
+    "id": "catch-alerts",
+    "type": "catch",
+    "z": "tab-edge-ai-alerts",
+    "name": "Catch Alerts Errors",
+    "scope": null,
+    "uncaught": false,
+    "x": 140,
+    "y": 280,
+    "wires": [
+      [
+        "fn-catch-alerts"
+      ]
+    ]
+  },
+  {
+    "id": "fn-catch-alerts",
+    "type": "function",
+    "z": "tab-edge-ai-alerts",
+    "name": "Safe Error Log (Alerts)",
+    "func": "const err = msg.error || {};\nconst src = err.source || {};\nconst nodeId = src.id || \"unknown\";\nconst nodeName = src.name || src.type || \"unknown\";\nconst errMsg = String(err.message || err.code || \"Unhandled flow error\").slice(0, 160);\nnode.error(\"Flow error in [\" + nodeId + \" / \" + nodeName + \"]: \" + errMsg);\nreturn null;",
+    "outputs": 0,
+    "timeout": 0,
+    "noerr": 0,
+    "initialize": "",
+    "finalize": "",
+    "libs": [],
+    "x": 410,
+    "y": 280,
+    "wires": []
+  },
+  {
+    "id": "link-in-epoch",
+    "type": "link in",
+    "z": "tab-qeeg-epoch",
+    "name": "From Gateway Samples",
+    "links": [
+      "link-out-epoch"
+    ],
+    "x": 140,
+    "y": 140,
+    "wires": [
+      [
+        "fn-buffer-epoch"
+      ]
+    ]
+  },
+  {
+    "id": "fn-http-status-check",
+    "type": "function",
+    "z": "tab-qeeg-epoch",
+    "name": "Check HTTP Status (qEEG CSV)",
+    "func": "const rawUrl = String(msg.url || \"unknown\").split(\"?\")[0];\nconst pathOnly = rawUrl.replace(/^https?:\\/\\/[^/]+/i, \"\") || \"unknown\";\nconst status = msg.statusCode;\nif (msg.error || typeof status !== \"number\" || status < 200 || status >= 300) {\n    const errCode = msg.error && (msg.error.code || msg.error.message)\n        ? String(msg.error.code || msg.error.message).slice(0, 80)\n        : \"HTTP_STATUS_\" + String(status ?? \"UNKNOWN\");\n    node.error(\"HTTP request failed [\" + pathOnly + \"] status=\" + String(status ?? \"none\") + \" err=\" + errCode);\n    return null;\n}\nconst body = msg.payload;\nif (!body || typeof body !== \"object\" || Array.isArray(body) || typeof body.error === \"string\" || body.error) {\n    const errDetail = body && typeof body.error === \"string\" ? body.error.slice(0, 80) : \"INVALID_JSON_BODY\";\n    node.error(\"HTTP response body invalid [\" + pathOnly + \"] detail=\" + errDetail);\n    return null;\n}\nconst VALID_PROVENANCE = [\"PYTHON_QEEG\", \"TS_DSP_FALLBACK\", \"DEGRADED\"];\nconst hasProv = Object.prototype.hasOwnProperty.call(body, \"provenance\") && body.provenance !== undefined && body.provenance !== null;\nif (hasProv) {\n    const prov = typeof body.provenance === \"string\" ? body.provenance.trim() : \"\";\n    if (!VALID_PROVENANCE.includes(prov)) {\n        node.error(\"HTTP response provenance rejected [\" + pathOnly + \"] provenance=\" + String(prov || \"INVALID\").slice(0, 40));\n        return null;\n    }\n} else if (body.status === \"ERROR\" || body.ok === false) {\n    node.error(\"HTTP response error status [\" + pathOnly + \"]\");\n    return null;\n}\nreturn msg;",
+    "outputs": 1,
+    "timeout": 0,
+    "noerr": 0,
+    "initialize": "",
+    "finalize": "",
+    "libs": [],
+    "x": 840,
+    "y": 220,
+    "wires": [
+      [
+        "fn-wrap-epoch"
+      ]
+    ]
+  },
+  {
+    "id": "fn-http-status-check-epoch",
+    "type": "function",
+    "z": "tab-qeeg-epoch",
+    "name": "Check HTTP Status (Epoch Persist)",
+    "func": "const rawUrl = String(msg.url || \"unknown\").split(\"?\")[0];\nconst pathOnly = rawUrl.replace(/^https?:\\/\\/[^/]+/i, \"\") || \"unknown\";\nconst status = msg.statusCode;\nif (msg.error || typeof status !== \"number\" || status < 200 || status >= 300) {\n    const errCode = msg.error && (msg.error.code || msg.error.message)\n        ? String(msg.error.code || msg.error.message).slice(0, 80)\n        : \"HTTP_STATUS_\" + String(status ?? \"UNKNOWN\");\n    node.error(\"HTTP request failed [\" + pathOnly + \"] status=\" + String(status ?? \"none\") + \" err=\" + errCode);\n    return null;\n}\nif (!msg.payload || typeof msg.payload !== \"object\" || Array.isArray(msg.payload) || typeof msg.payload.error === \"string\") {\n    const errDetail = msg.payload && typeof msg.payload.error === \"string\" ? msg.payload.error.slice(0, 80) : \"INVALID_JSON_BODY\";\n    node.error(\"HTTP response body invalid [\" + pathOnly + \"] detail=\" + errDetail);\n    return null;\n}\nreturn msg;",
+    "outputs": 1,
+    "timeout": 0,
+    "noerr": 0,
+    "initialize": "",
+    "finalize": "",
+    "libs": [],
+    "x": 1350,
+    "y": 220,
+    "wires": [
+      [
+        "dbg-epoch-resp"
+      ]
+    ]
+  },
+  {
+    "id": "catch-epoch",
+    "type": "catch",
+    "z": "tab-qeeg-epoch",
+    "name": "Catch Epoch Errors",
+    "scope": null,
+    "uncaught": false,
+    "x": 140,
+    "y": 310,
+    "wires": [
+      [
+        "fn-catch-epoch"
+      ]
+    ]
+  },
+  {
+    "id": "fn-catch-epoch",
+    "type": "function",
+    "z": "tab-qeeg-epoch",
+    "name": "Safe Error Log (Epoch)",
+    "func": "const err = msg.error || {};\nconst src = err.source || {};\nconst nodeId = src.id || \"unknown\";\nconst nodeName = src.name || src.type || \"unknown\";\nconst errMsg = String(err.message || err.code || \"Unhandled flow error\").slice(0, 160);\nnode.error(\"Flow error in [\" + nodeId + \" / \" + nodeName + \"]: \" + errMsg);\nreturn null;",
+    "outputs": 0,
+    "timeout": 0,
+    "noerr": 0,
+    "initialize": "",
+    "finalize": "",
+    "libs": [],
+    "x": 410,
+    "y": 310,
+    "wires": []
+  },
+  {
+    "id": "fn-http-status-check-sim",
+    "type": "function",
+    "z": "tab-esp32-simulator",
+    "name": "Check HTTP Status (Simulator)",
+    "func": "const rawUrl = String(msg.url || \"unknown\").split(\"?\")[0];\nconst pathOnly = rawUrl.replace(/^https?:\\/\\/[^/]+/i, \"\") || \"unknown\";\nconst status = msg.statusCode;\nif (msg.error || typeof status !== \"number\" || status < 200 || status >= 300) {\n    const errCode = msg.error && (msg.error.code || msg.error.message)\n        ? String(msg.error.code || msg.error.message).slice(0, 80)\n        : \"HTTP_STATUS_\" + String(status ?? \"UNKNOWN\");\n    node.error(\"HTTP request failed [\" + pathOnly + \"] status=\" + String(status ?? \"none\") + \" err=\" + errCode);\n    return null;\n}\nif (!msg.payload || typeof msg.payload !== \"object\" || Array.isArray(msg.payload) || typeof msg.payload.error === \"string\") {\n    const errDetail = msg.payload && typeof msg.payload.error === \"string\" ? msg.payload.error.slice(0, 80) : \"INVALID_JSON_BODY\";\n    node.error(\"HTTP response body invalid [\" + pathOnly + \"] detail=\" + errDetail);\n    return null;\n}\nreturn msg;",
+    "outputs": 1,
+    "timeout": 0,
+    "noerr": 0,
+    "initialize": "",
+    "finalize": "",
+    "libs": [],
+    "x": 1000,
+    "y": 200,
+    "wires": [
+      [
+        "dbg-sim-out"
+      ]
+    ]
+  },
+  {
+    "id": "catch-sim",
+    "type": "catch",
+    "z": "tab-esp32-simulator",
+    "name": "Catch Simulator Errors",
+    "scope": null,
+    "uncaught": false,
+    "x": 150,
+    "y": 370,
+    "wires": [
+      [
+        "fn-catch-sim"
+      ]
+    ]
+  },
+  {
+    "id": "fn-catch-sim",
+    "type": "function",
+    "z": "tab-esp32-simulator",
+    "name": "Safe Error Log (Simulator)",
+    "func": "const err = msg.error || {};\nconst src = err.source || {};\nconst nodeId = src.id || \"unknown\";\nconst nodeName = src.name || src.type || \"unknown\";\nconst errMsg = String(err.message || err.code || \"Unhandled flow error\").slice(0, 160);\nnode.error(\"Flow error in [\" + nodeId + \" / \" + nodeName + \"]: \" + errMsg);\nreturn null;",
+    "outputs": 0,
+    "timeout": 0,
+    "noerr": 0,
+    "initialize": "",
+    "finalize": "",
+    "libs": [],
+    "x": 420,
+    "y": 370,
+    "wires": []
+  },
+  {
+    "id": "http-post-verify-auth",
+    "type": "http request",
+    "z": "tab-esp32-gateway",
+    "name": "POST /api/devices/gateway/verify-auth",
+    "method": "POST",
+    "ret": "obj",
+    "paytoqs": "ignore",
+    "url": "",
+    "tls": "",
+    "persist": false,
+    "proxy": "",
+    "insecureHTTPParser": false,
+    "authType": "",
+    "senderr": false,
+    "headers": [],
+    "x": 990,
+    "y": 260,
+    "wires": [
+      [
+        "fn-handle-auth-result"
+      ]
+    ]
+  },
+  {
+    "id": "fn-handle-auth-result",
+    "type": "function",
+    "z": "tab-esp32-gateway",
+    "name": "Process WS Device Auth Result",
+    "func": "const meta = msg._authMeta;\nif (!meta || typeof meta !== \"object\" || typeof meta.sessionId !== \"string\" || !meta._session) {\n    return null;\n}\n\nconst rawBootId = global.get(\"gatewayBootId\");\nconst gatewayBootId = typeof rawBootId === \"string\" && rawBootId.trim() ? rawBootId.trim() : null;\n\nconst rawRegex = global.get(\"deviceCodeRegex\");\nconst DEVICE_CODE_RE = rawRegex && typeof rawRegex.source === \"string\"\n    ? new RegExp(rawRegex.source, rawRegex.flags || \"\")\n    : /^[A-Za-z0-9][A-Za-z0-9._-]{1,39}$/;\n\nconst gwSessionsById = global.get(\"gwSessionsById\") || {};\nconst gwSessionByDevice = global.get(\"gwSessionByDevice\") || {};\nconst gwRxBySession = global.get(\"gwRxBySession\") || {};\nconst gwUnauthNoticeBySession = global.get(\"gwUnauthNoticeBySession\") || {};\n\nconst body = msg.payload && typeof msg.payload === \"object\" && !Array.isArray(msg.payload) ? msg.payload : null;\nconst respCode = body && typeof body.deviceCode === \"string\" ? body.deviceCode.trim().toUpperCase() : \"\";\nconst metaCode = String(meta.deviceCode || \"\").trim().toUpperCase();\nconst ok = !msg.error &&\n    typeof msg.statusCode === \"number\" &&\n    msg.statusCode === 200 &&\n    Boolean(body) &&\n    body.ok === true &&\n    body.verified === true &&\n    DEVICE_CODE_RE.test(respCode) &&\n    respCode === metaCode;\n\nif (!ok) {\n    delete gwSessionsById[meta.sessionId];\n    delete gwRxBySession[meta.sessionId];\n    delete gwUnauthNoticeBySession[meta.sessionId];\n    if (meta.deviceCode && gwSessionByDevice[meta.deviceCode] === meta.sessionId) {\n        delete gwSessionByDevice[meta.deviceCode];\n    }\n    if (metaCode && gwSessionByDevice[metaCode] === meta.sessionId) {\n        delete gwSessionByDevice[metaCode];\n    }\n    global.set(\"gwSessionsById\", gwSessionsById);\n    global.set(\"gwSessionByDevice\", gwSessionByDevice);\n    global.set(\"gwRxBySession\", gwRxBySession);\n    global.set(\"gwUnauthNoticeBySession\", gwUnauthNoticeBySession);\n    node.warn(\"WS device auth rejected for session=\" + meta.sessionId + \" status=\" + String(msg.statusCode ?? \"ERR\"));\n    return {\n        _session: meta._session,\n        payload: JSON.stringify({ type: \"auth_result\", ok: false, error: \"UNAUTHORIZED\" })\n    };\n}\n\nconst now = Date.now();\nconst heartbeatTtlMs = Number(global.get(\"heartbeatTtlMs\")) || 30000;\nconst newSeq = (Number(global.get(\"gwSessionSeq\")) || 0) + 1;\nglobal.set(\"gwSessionSeq\", newSeq);\n\nconst replies = [];\nconst oldSessionId = gwSessionByDevice[respCode];\nif (oldSessionId && oldSessionId !== meta.sessionId) {\n    const oldSession = gwSessionsById[oldSessionId];\n    delete gwSessionsById[oldSessionId];\n    delete gwRxBySession[oldSessionId];\n    delete gwUnauthNoticeBySession[oldSessionId];\n    if (oldSession && oldSession._session) {\n        replies.push({\n            _session: oldSession._session,\n            payload: JSON.stringify({ type: \"session_replaced\", deviceCode: respCode })\n        });\n    }\n}\n\nconst prev = gwSessionsById[meta.sessionId];\nconst sessionRecord = {\n    sessionId: meta.sessionId,\n    _session: meta._session,\n    deviceCode: respCode,\n    authenticated: true,\n    authPending: false,\n    sessionSeq: newSeq,\n    connectedAt: prev ? prev.connectedAt : now,\n    lastSeenAt: now,\n    status: \"ONLINE\"\n};\nif (gatewayBootId) {\n    sessionRecord.gatewayBootId = gatewayBootId;\n}\ngwSessionsById[meta.sessionId] = sessionRecord;\ngwSessionByDevice[respCode] = meta.sessionId;\ndelete gwUnauthNoticeBySession[meta.sessionId];\n\nglobal.set(\"gwSessionsById\", gwSessionsById);\nglobal.set(\"gwSessionByDevice\", gwSessionByDevice);\nglobal.set(\"gwRxBySession\", gwRxBySession);\nglobal.set(\"gwUnauthNoticeBySession\", gwUnauthNoticeBySession);\n\nreplies.push({\n    _session: meta._session,\n    payload: JSON.stringify({\n        type: \"auth_result\",\n        ok: true,\n        deviceCode: respCode,\n        heartbeatTtlMs,\n        sessionSeq: newSeq\n    })\n});\n\nreturn [replies];",
+    "outputs": 1,
+    "timeout": 0,
+    "noerr": 0,
+    "initialize": "",
+    "finalize": "",
+    "libs": [],
+    "x": 1270,
+    "y": 260,
+    "wires": [
+      [
+        "ws-out-gateway-reply"
+      ]
+    ]
+  },
+  {
+    "id": "http-post-heartbeat",
+    "type": "http request",
+    "z": "tab-esp32-gateway",
+    "name": "POST /api/devices/ingest/heartbeat",
+    "method": "POST",
+    "ret": "obj",
+    "paytoqs": "ignore",
+    "url": "",
+    "tls": "",
+    "persist": false,
+    "proxy": "",
+    "insecureHTTPParser": false,
+    "authType": "",
+    "senderr": false,
+    "headers": [],
+    "x": 990,
+    "y": 330,
+    "wires": [
+      [
+        "fn-http-status-check-gw"
+      ]
+    ]
+  },
+  {
+    "id": "http-post-command-ack",
+    "type": "http request",
+    "z": "tab-esp32-gateway",
+    "name": "POST /api/devices/ingest/command-ack",
+    "method": "POST",
+    "ret": "obj",
+    "paytoqs": "ignore",
+    "url": "",
+    "tls": "",
+    "persist": false,
+    "proxy": "",
+    "insecureHTTPParser": false,
+    "authType": "",
+    "senderr": false,
+    "headers": [],
+    "x": 990,
+    "y": 400,
+    "wires": [
+      [
+        "fn-http-status-check-gw"
+      ]
+    ]
+  },
+  {
+    "id": "ws-out-gateway-reply",
+    "type": "websocket out",
+    "z": "tab-esp32-gateway",
+    "name": "Reply WS Session (/ws/hardware)",
+    "server": "ws-listener-hw",
+    "client": "",
+    "x": 1290,
+    "y": 360,
+    "wires": []
+  },
+  {
+    "id": "inj-ttl-sweep",
+    "type": "inject",
+    "z": "tab-esp32-gateway",
+    "name": "TTL Sweep Boot Trigger",
+    "props": [
+      {
+        "p": "payload"
+      },
+      {
+        "p": "topic",
+        "vt": "str"
+      }
+    ],
+    "repeat": "",
+    "crontab": "",
+    "once": true,
+    "onceDelay": 0.2,
+    "topic": "ttl_sweep",
+    "payload": "sweep",
+    "payloadType": "str",
+    "x": 140,
+    "y": 620,
+    "wires": [
+      [
+        "fn-ttl-scheduler"
+      ]
+    ]
+  },
+  {
+    "id": "fn-ttl-sweep",
+    "type": "function",
+    "z": "tab-esp32-gateway",
+    "name": "Sweep Expired WS Sessions",
+    "func": "const now = Date.now();\nconst heartbeatTtlMs = Number(global.get(\"heartbeatTtlMs\")) || 30000;\nconst commandTimeoutMs = Number(global.get(\"commandTimeoutMs\")) || 5000;\nconst apiUrl = (global.get(\"apiBaseUrl\") || global.get(\"neurolinkApiUrl\") || \"http://127.0.0.1:4000\").replace(/\\/+$/, \"\");\nconst secret = String(global.get(\"ingestSecret\") || \"\").trim();\nconst rawGlobalBootId = global.get(\"gatewayBootId\");\nconst globalBootId = typeof rawGlobalBootId === \"string\" && rawGlobalBootId.trim() ? rawGlobalBootId.trim() : null;\n\nconst gwSessionsById = global.get(\"gwSessionsById\") || {};\nconst gwSessionByDevice = global.get(\"gwSessionByDevice\") || {};\nconst gwRxBySession = global.get(\"gwRxBySession\") || {};\nconst gwUnauthNoticeBySession = global.get(\"gwUnauthNoticeBySession\") || {};\n\nconst offlineEvents = [];\nconst sessionIds = Object.keys(gwSessionsById);\n\nfor (let i = 0; i < sessionIds.length; i++) {\n    const id = sessionIds[i];\n    const s = gwSessionsById[id];\n    if (!s || typeof s !== \"object\") {\n        delete gwSessionsById[id];\n        delete gwRxBySession[id];\n        delete gwUnauthNoticeBySession[id];\n        continue;\n    }\n    if (s.authenticated === true) {\n        if (now - Number(s.lastSeenAt || 0) > heartbeatTtlMs) {\n            delete gwSessionsById[id];\n            delete gwRxBySession[id];\n            delete gwUnauthNoticeBySession[id];\n            if (s.deviceCode && gwSessionByDevice[s.deviceCode] === id) {\n                delete gwSessionByDevice[s.deviceCode];\n                if (secret) {\n                    const bootId = globalBootId || (typeof s.gatewayBootId === \"string\" && s.gatewayBootId.trim() ? s.gatewayBootId.trim() : null);\n                    const payload = {\n                        deviceCode: s.deviceCode,\n                        status: \"OFFLINE\",\n                        sessionSeq: s.sessionSeq,\n                        ts: now\n                    };\n                    if (bootId) payload.gatewayBootId = bootId;\n                    offlineEvents.push({\n                        topic: \"heartbeat\",\n                        url: apiUrl + \"/api/devices/ingest/heartbeat\",\n                        headers: {\n                            \"x-nodered-secret\": secret,\n                            \"Content-Type\": \"application/json\"\n                        },\n                        payload\n                    });\n                }\n            }\n        }\n    } else if (now - Number(s.pendingStartedAt || s.lastSeenAt || s.connectedAt || 0) > commandTimeoutMs) {\n        delete gwSessionsById[id];\n        delete gwRxBySession[id];\n        delete gwUnauthNoticeBySession[id];\n        if (s.deviceCode && gwSessionByDevice[s.deviceCode] === id) {\n            delete gwSessionByDevice[s.deviceCode];\n        }\n    }\n}\n\nconst deviceCodes = Object.keys(gwSessionByDevice);\nfor (let i = 0; i < deviceCodes.length; i++) {\n    const code = deviceCodes[i];\n    const sid = gwSessionByDevice[code];\n    if (!sid || !gwSessionsById[sid]) {\n        delete gwSessionByDevice[code];\n    }\n}\n\nconst rxKeys = Object.keys(gwRxBySession);\nfor (let i = 0; i < rxKeys.length; i++) {\n    if (!gwSessionsById[rxKeys[i]]) {\n        delete gwRxBySession[rxKeys[i]];\n    }\n}\n\nconst noticeKeys = Object.keys(gwUnauthNoticeBySession);\nfor (let i = 0; i < noticeKeys.length; i++) {\n    const nk = noticeKeys[i];\n    if (!gwSessionsById[nk] && now - Number(gwUnauthNoticeBySession[nk] || 0) >= 2000) {\n        delete gwUnauthNoticeBySession[nk];\n    }\n}\n\nglobal.set(\"gwSessionsById\", gwSessionsById);\nglobal.set(\"gwSessionByDevice\", gwSessionByDevice);\nglobal.set(\"gwRxBySession\", gwRxBySession);\nglobal.set(\"gwUnauthNoticeBySession\", gwUnauthNoticeBySession);\n\nif (offlineEvents.length === 0) return null;\nreturn [offlineEvents];",
+    "outputs": 1,
+    "timeout": 0,
+    "noerr": 0,
+    "initialize": "",
+    "finalize": "",
+    "libs": [],
+    "x": 640,
+    "y": 620,
+    "wires": [
+      [
+        "http-post-heartbeat"
+      ]
+    ]
+  },
+  {
+    "id": "fn-ttl-scheduler",
+    "type": "function",
+    "z": "tab-esp32-gateway",
+    "name": "Dynamic TTL Sweep Scheduler",
+    "func": "const rawSweep = global.get(\"ttlSweepMs\");\nlet intervalMs = 5000;\nif (rawSweep !== undefined && rawSweep !== null && String(rawSweep).trim() !== \"\") {\n    const parsed = Number(rawSweep);\n    if (Number.isFinite(parsed)) {\n        intervalMs = Math.min(Math.max(Math.round(parsed), 500), 60000);\n    }\n}\n\nconst existingTimer = context.get(\"sweepTimer\");\nif (existingTimer) {\n    clearInterval(existingTimer);\n    context.set(\"sweepTimer\", null);\n}\n\nconst timer = setInterval(() => {\n    node.send({ topic: \"ttl_sweep\", payload: Date.now() });\n}, intervalMs);\nif (typeof timer.unref === \"function\") {\n    timer.unref();\n}\ncontext.set(\"sweepTimer\", timer);\nif (typeof node.status === \"function\") {\n    node.status({ fill: \"green\", shape: \"dot\", text: \"every \" + intervalMs + \"ms\" });\n}\nreturn null;",
+    "outputs": 1,
+    "timeout": 0,
+    "noerr": 0,
+    "initialize": "",
+    "finalize": "const existingTimer = context.get(\"sweepTimer\");\nif (existingTimer) {\n    clearInterval(existingTimer);\n    context.set(\"sweepTimer\", null);\n}",
+    "libs": [],
+    "x": 380,
+    "y": 620,
+    "wires": [
+      [
+        "fn-ttl-sweep"
+      ]
+    ]
+  },
+  {
+    "id": "status-ws-gateway",
+    "type": "status",
+    "z": "tab-esp32-gateway",
+    "name": "WS Gateway Connection Status",
+    "scope": [
+      "ws-in-gateway"
+    ],
+    "x": 140,
+    "y": 700,
+    "wires": [
+      [
+        "fn-ws-status"
+      ]
+    ]
+  },
+  {
+    "id": "fn-ws-status",
+    "type": "function",
+    "z": "tab-esp32-gateway",
+    "name": "Handle Instant WS Disconnect",
+    "func": "const st = msg.status;\nif (!st || typeof st !== \"object\") return null;\nconst rawText = typeof st.text === \"string\" ? st.text.trim() : \"\";\nif (!rawText) return null;\n\nconst lower = rawText.toLowerCase();\nlet clientCount = null;\nconst numMatch = lower.match(/\\b(\\d+)\\b/);\nif (numMatch) {\n    clientCount = Number.parseInt(numMatch[1], 10);\n} else if (lower === \"disconnected\" || lower.includes(\"disconnect\") || lower.includes(\"closed\")) {\n    clientCount = 0;\n}\nif (clientCount === null || !Number.isFinite(clientCount) || clientCount < 0) {\n    return null;\n}\n\nconst prevCount = context.get(\"lastClientCount\");\ncontext.set(\"lastClientCount\", clientCount);\n\nif (clientCount > 0) {\n    if (typeof prevCount === \"number\" && prevCount > clientCount && typeof node.log === \"function\") {\n        node.log(\"WS client count dropped (\" + prevCount + \" -> \" + clientCount + \"); keeping remaining live sessions\");\n    }\n    return null;\n}\n\nconst apiUrl = (global.get(\"apiBaseUrl\") || global.get(\"neurolinkApiUrl\") || \"http://127.0.0.1:4000\").replace(/\\/+$/, \"\");\nconst secret = String(global.get(\"ingestSecret\") || \"\").trim();\nconst rawBootId = global.get(\"gatewayBootId\");\nconst globalBootId = typeof rawBootId === \"string\" && rawBootId.trim() ? rawBootId.trim() : null;\nconst now = Date.now();\n\nconst gwSessionsById = global.get(\"gwSessionsById\") || {};\nconst gwSessionByDevice = global.get(\"gwSessionByDevice\") || {};\nconst gwRxBySession = global.get(\"gwRxBySession\") || {};\nconst gwUnauthNoticeBySession = global.get(\"gwUnauthNoticeBySession\") || {};\n\nconst offlineEvents = [];\nconst sessionIds = Object.keys(gwSessionsById);\nfor (let i = 0; i < sessionIds.length; i++) {\n    const id = sessionIds[i];\n    const s = gwSessionsById[id];\n    delete gwSessionsById[id];\n    delete gwRxBySession[id];\n    delete gwUnauthNoticeBySession[id];\n\n    if (s && typeof s === \"object\" && s.authenticated === true && typeof s.deviceCode === \"string\" && s.deviceCode) {\n        const code = s.deviceCode.trim().toUpperCase();\n        const mapped = gwSessionByDevice[s.deviceCode] !== undefined ? gwSessionByDevice[s.deviceCode] : gwSessionByDevice[code];\n        if (mapped === id) {\n            delete gwSessionByDevice[s.deviceCode];\n            delete gwSessionByDevice[code];\n            if (secret) {\n                const bootId = globalBootId || (typeof s.gatewayBootId === \"string\" && s.gatewayBootId.trim() ? s.gatewayBootId.trim() : null);\n                const payload = {\n                    deviceCode: code,\n                    sessionSeq: s.sessionSeq,\n                    status: \"OFFLINE\",\n                    disconnectReason: \"WS_CLOSED\",\n                    ts: now\n                };\n                if (bootId) payload.gatewayBootId = bootId;\n                offlineEvents.push({\n                    topic: \"heartbeat\",\n                    url: apiUrl + \"/api/devices/ingest/heartbeat\",\n                    headers: {\n                        \"x-nodered-secret\": secret,\n                        \"Content-Type\": \"application/json\"\n                    },\n                    payload\n                });\n            }\n        }\n    }\n}\n\nconst remainingCodes = Object.keys(gwSessionByDevice);\nfor (let i = 0; i < remainingCodes.length; i++) {\n    delete gwSessionByDevice[remainingCodes[i]];\n}\n\nglobal.set(\"gwSessionsById\", gwSessionsById);\nglobal.set(\"gwSessionByDevice\", gwSessionByDevice);\nglobal.set(\"gwRxBySession\", gwRxBySession);\nglobal.set(\"gwUnauthNoticeBySession\", gwUnauthNoticeBySession);\n\nif (offlineEvents.length === 0) return null;\nreturn [offlineEvents];",
+    "outputs": 1,
+    "timeout": 0,
+    "noerr": 0,
+    "initialize": "",
+    "finalize": "",
+    "libs": [],
+    "x": 420,
+    "y": 700,
+    "wires": [
+      [
+        "http-post-heartbeat"
+      ]
+    ]
   }
 ]

@@ -1,0 +1,16 @@
+# NeuroLink qEEG Service - Python 3.12 Runtime Manifest (E3-007)
+# NOTE: Conservative Python 3.12 pins; verify full lockfile via `pip-compile` or `uv lock`
+# in the target Python 3.12 CI container. Local .venv uses Python 3.15.2 (fastapi 0.165.0,
+# numpy 2.5.5, pandas 3.1.1, scipy 1.18.1, scikit-learn 1.9.1, joblib 1.6.0, pydantic 2.14.4,
+# reportlab 5.1.1, python-multipart 0.0.34, uvicorn 0.54.0).
+# scikit-learn is pinned explicitly to 1.8.0 to match stroke_3class_production_model.joblib.
+fastapi==0.115.12
+uvicorn==0.34.0
+pydantic==2.10.6
+python-multipart==0.0.20
+numpy==2.2.4
+pandas==2.2.3
+scipy==1.15.2
+scikit-learn==1.8.0
+joblib==1.4.2
+reportlab==4.3.1

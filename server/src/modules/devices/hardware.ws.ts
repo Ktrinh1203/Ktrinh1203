@@ -1,16 +1,35 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
 import type http from 'node:http';
 import type { Duplex } from 'node:stream';
+import type { Request as ExpressRequest } from 'express';
+import type { DeviceStatus } from '@prisma/client';
 import { prisma } from '../../lib/prisma.js';
 import { sha256 } from '../../lib/crypto.js';
-import { isProduction } from '../../config/env.js';
-import { ingestSamples, ingestTelemetry } from './devices.service.js';
+import { env } from '../../config/env.js';
+import { isAllowedOrigin } from '../../middleware/csrf.js';
+import { realtimeBus } from '../realtime/realtime.bus.js';
+import {
+  commandTracker,
+  getDeviceProtocolConfig,
+  isValidDeviceCode,
+  normalizeDeviceCode,
+  packetDiagnosticsTracker,
+  SessionEpochGuard,
+} from './device-protocol.js';
+import {
+  emitDeviceStatus,
+  ingestSamples,
+  ingestTelemetry,
+  onCommandAckAccepted,
+} from './devices.service.js';
 
 const WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
 const MAX_WS_PAYLOAD_BYTES = 256 * 1024;
 const MAX_RING_BUFFER_SAMPLES = 2000;
+const WS_PONG_HEARTBEAT_SSE_DEBOUNCE_MS = 1_000;
 
 const ESP32_FRAME_SIZE = 197;
+const MAX_BINARY_REMAINDER_BYTES = 3940;
 const ESP32_HEADER_0 = 0xa5;
 const ESP32_HEADER_1 = 0xc2;
 const ESP32_HEADER_2 = 0x11;
@@ -23,21 +42,41 @@ interface LiveWsClient {
   socket: Duplex;
   deviceId: string;
   deviceCode: string;
+  ownerId: string;
+  apiKeyHash: string;
   ipAddress: string | null;
+  sessionId: string;
+  sessionSeq: number;
+  status: DeviceStatus;
+  connectedAt: number;
+  lastSeenAt: number;
+  lastDbTouchAt: number;
+  lastPongSseAt: number;
+  pingTimer: ReturnType<typeof setInterval> | null;
+  rxRemainder: Buffer;
+  closed: boolean;
+}
+
+export interface ActiveWsSessionInfo {
+  sessionId: string;
+  deviceId: string;
+  deviceCode: string;
+  ipAddress: string | null;
+  connectedAt: number;
+  lastSeenAt: number;
 }
 
 // Per-device in-memory ring buffer storing the latest 2,000 (8-channel uV) samples
 const sampleRingBuffers = new Map<string, number[][]>();
 
-// Active RFC 6455 WebSocket connections keyed by deviceCode
-const liveClientsByCode = new Map<string, Set<LiveWsClient>>();
-
-function normalizeCodeKey(deviceCode: string): string {
-  return deviceCode.trim().toUpperCase();
-}
+// Active RFC 6455 WebSocket sessions keyed by normalized deviceCode (single active session per device)
+const activeSessionsByCode = new Map<string, LiveWsClient>();
+const sessionEpochGuard = new SessionEpochGuard();
+const attachedServers = new WeakSet<http.Server>();
+let ttlSweepTimer: ReturnType<typeof setInterval> | null = null;
 
 export function appendBufferedSamples(deviceCode: string, samples: number[][]): number {
-  const key = normalizeCodeKey(deviceCode);
+  const key = normalizeDeviceCode(deviceCode);
   let buf = sampleRingBuffers.get(key);
   if (!buf) {
     buf = [];
@@ -55,26 +94,68 @@ export function appendBufferedSamples(deviceCode: string, samples: number[][]): 
 }
 
 export function getBufferedSamples(deviceCode: string): number[][] {
-  const key = normalizeCodeKey(deviceCode);
+  const key = normalizeDeviceCode(deviceCode);
   const buf = sampleRingBuffers.get(key);
   return buf ? [...buf] : [];
 }
 
 export function clearBufferedSamples(deviceCode: string): void {
-  sampleRingBuffers.delete(normalizeCodeKey(deviceCode));
+  sampleRingBuffers.delete(normalizeDeviceCode(deviceCode));
+}
+
+export function syncWsClientStatus(deviceCode: string, status: DeviceStatus): void {
+  const client = activeSessionsByCode.get(normalizeDeviceCode(deviceCode));
+  if (
+    client &&
+    !client.closed &&
+    sessionEpochGuard.isCurrent(client.deviceCode, client.sessionId)
+  ) {
+    client.status = status;
+  }
 }
 
 export function getLiveConnectedDeviceCodes(): string[] {
   const codes: string[] = [];
-  for (const [code, clients] of liveClientsByCode.entries()) {
-    if (clients.size > 0) codes.push(code);
+  for (const [code, client] of activeSessionsByCode.entries()) {
+    if (
+      !client.closed &&
+      !client.socket.destroyed &&
+      sessionEpochGuard.isCurrent(client.deviceCode, client.sessionId)
+    ) {
+      codes.push(code);
+    }
   }
   return codes;
 }
 
 export function isDeviceWsConnected(deviceCode: string): boolean {
-  const clients = liveClientsByCode.get(normalizeCodeKey(deviceCode));
-  return Boolean(clients && clients.size > 0);
+  const client = activeSessionsByCode.get(normalizeDeviceCode(deviceCode));
+  return Boolean(
+    client &&
+      !client.closed &&
+      !client.socket.destroyed &&
+      sessionEpochGuard.isCurrent(client.deviceCode, client.sessionId),
+  );
+}
+
+export function getActiveWsSession(deviceCode: string): ActiveWsSessionInfo | null {
+  const client = activeSessionsByCode.get(normalizeDeviceCode(deviceCode));
+  if (
+    !client ||
+    client.closed ||
+    client.socket.destroyed ||
+    !sessionEpochGuard.isCurrent(client.deviceCode, client.sessionId)
+  ) {
+    return null;
+  }
+  return {
+    sessionId: client.sessionId,
+    deviceId: client.deviceId,
+    deviceCode: client.deviceCode,
+    ipAddress: client.ipAddress,
+    connectedAt: client.connectedAt,
+    lastSeenAt: client.lastSeenAt,
+  };
 }
 
 function encodeWsServerFrame(opcode: number, payload: Buffer): Buffer {
@@ -103,79 +184,432 @@ function encodeWsServerFrame(opcode: number, payload: Buffer): Buffer {
   return frame;
 }
 
-export function sendCommandToWsDevice(deviceCode: string, command: string): boolean {
-  const clients = liveClientsByCode.get(normalizeCodeKey(deviceCode));
-  if (!clients || clients.size === 0) return false;
-
-  const frame = encodeWsServerFrame(0x01, Buffer.from(command, 'utf8'));
-  let sent = false;
-  for (const client of [...clients]) {
-    if (client.socket.destroyed || !client.socket.writable) {
-      clients.delete(client);
-      continue;
-    }
-    try {
-      client.socket.write(frame);
-      sent = true;
-    } catch {
-      clients.delete(client);
-    }
-  }
-  if (clients.size === 0) {
-    liveClientsByCode.delete(normalizeCodeKey(deviceCode));
-  }
-  return sent;
+function encodeWsCloseFrame(code: number, reason: string): Buffer {
+  const reasonBuf = Buffer.from(reason, 'utf8').subarray(0, 123);
+  const payload = Buffer.allocUnsafe(2 + reasonBuf.length);
+  payload.writeUInt16BE(code, 0);
+  reasonBuf.copy(payload, 2);
+  return encodeWsServerFrame(0x08, payload);
 }
 
-export function closeAllHardwareWsConnections(): void {
-  const closeFrame = encodeWsServerFrame(0x08, Buffer.alloc(0));
-  for (const clients of liveClientsByCode.values()) {
-    for (const client of clients) {
-      try {
-        if (client.socket.writable && !client.socket.destroyed) {
-          client.socket.write(closeFrame);
-        }
-        client.socket.end();
-      } catch {
-        // Ignore close race
+function sendJsonFrame(socket: Duplex, payload: unknown): boolean {
+  if (socket.destroyed || !socket.writable) return false;
+  try {
+    socket.write(encodeWsServerFrame(0x01, Buffer.from(JSON.stringify(payload), 'utf8')));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function clearClientTimers(client: LiveWsClient): void {
+  if (client.pingTimer) {
+    clearInterval(client.pingTimer);
+    client.pingTimer = null;
+  }
+}
+
+function closeClientSocket(client: LiveWsClient, code: number, reason: string): void {
+  try {
+    if (client.socket.writable && !client.socket.destroyed) {
+      client.socket.write(encodeWsCloseFrame(code, reason));
+    }
+    client.socket.end();
+  } catch {
+    // Ignore close race
+  }
+}
+
+export function sendCommandToWsDevice(deviceCode: string, command: string): boolean {
+  const key = normalizeDeviceCode(deviceCode);
+  const client = activeSessionsByCode.get(key);
+  if (
+    !client ||
+    client.closed ||
+    !sessionEpochGuard.isCurrent(client.deviceCode, client.sessionId)
+  ) {
+    return false;
+  }
+  if (client.socket.destroyed || !client.socket.writable) {
+    unregisterClient(client);
+    return false;
+  }
+  try {
+    const frame = encodeWsServerFrame(0x01, Buffer.from(command, 'utf8'));
+    client.socket.write(frame);
+    return true;
+  } catch {
+    unregisterClient(client);
+    return false;
+  }
+}
+
+export function sendStructuredCommandToWsDevice(
+  deviceId: string,
+  envelope: Record<string, unknown>,
+): boolean {
+  let target: LiveWsClient | undefined = activeSessionsByCode.get(normalizeDeviceCode(deviceId));
+  if (!target) {
+    for (const client of activeSessionsByCode.values()) {
+      if (client.deviceId === deviceId) {
+        target = client;
+        break;
       }
     }
   }
-  liveClientsByCode.clear();
+
+  if (
+    !target ||
+    target.closed ||
+    !sessionEpochGuard.isCurrent(target.deviceCode, target.sessionId)
+  ) {
+    return false;
+  }
+
+  if (target.socket.destroyed || !target.socket.writable) {
+    unregisterClient(target);
+    return false;
+  }
+
+  try {
+    const frame = encodeWsServerFrame(0x01, Buffer.from(JSON.stringify(envelope), 'utf8'));
+    target.socket.write(frame);
+    return true;
+  } catch {
+    unregisterClient(target);
+    return false;
+  }
+}
+
+export function stopWsHeartbeatSweeper(): void {
+  if (ttlSweepTimer) {
+    clearInterval(ttlSweepTimer);
+    ttlSweepTimer = null;
+  }
+}
+
+export async function runWsTtlSweep(now = Date.now()): Promise<string[]> {
+  commandTracker.sweepTimeouts(now);
+
+  const { offlineTtlMs } = getDeviceProtocolConfig();
+  const expiredDeviceCodes: string[] = [];
+
+  for (const [key, client] of [...activeSessionsByCode.entries()]) {
+    if (now - client.lastSeenAt <= offlineTtlMs) {
+      continue;
+    }
+
+    if (!sessionEpochGuard.isCurrent(client.deviceCode, client.sessionId)) {
+      continue;
+    }
+
+    client.closed = true;
+    client.rxRemainder = Buffer.alloc(0);
+    clearClientTimers(client);
+    commandTracker.failBySession(client.sessionId, 'DEVICE_OFFLINE', now);
+    packetDiagnosticsTracker.recordLifecycleEvent(
+      client.deviceCode,
+      'HEARTBEAT_TIMEOUT',
+      'HEARTBEAT_TIMEOUT',
+      client.sessionSeq,
+      null,
+      now,
+    );
+
+    if (sessionEpochGuard.clearIfCurrent(client.deviceCode, client.sessionId)) {
+      activeSessionsByCode.delete(key);
+    }
+
+    closeClientSocket(client, 4000, 'HEARTBEAT_TIMEOUT');
+    expiredDeviceCodes.push(client.deviceCode);
+
+    const previousStatus = client.status;
+    client.status = 'OFFLINE';
+    const lastSeenIso = new Date(client.lastSeenAt).toISOString();
+    const updatedIso = new Date(now).toISOString();
+
+    await prisma.hardwareDevice
+      .updateMany({
+        where: { id: client.deviceId },
+        data: { status: 'OFFLINE', connectionSource: 'NONE' },
+      })
+      .catch(() => undefined);
+
+    realtimeBus.emitToUser(client.ownerId, 'device:heartbeat', {
+      deviceId: client.deviceId,
+      deviceCode: client.deviceCode,
+      sessionId: client.sessionId,
+      sessionSeq: client.sessionSeq,
+      lastSeenAt: lastSeenIso,
+      connectionSource: 'WS_DIRECT',
+      status: 'OFFLINE',
+    });
+
+    emitDeviceStatus({
+      ownerId: client.ownerId,
+      deviceId: client.deviceId,
+      deviceCode: client.deviceCode,
+      status: 'OFFLINE',
+      previousStatus,
+      connectionSource: 'NONE',
+      lastSeenAt: lastSeenIso,
+      sessionId: client.sessionId,
+      sessionSeq: client.sessionSeq,
+      gatewayBootId: null,
+      reason: 'HEARTBEAT_TIMEOUT',
+      updatedAt: updatedIso,
+    });
+  }
+
+  return expiredDeviceCodes;
+}
+
+export function closeAllHardwareWsConnections(): void {
+  stopWsHeartbeatSweeper();
+  const closeFrame = encodeWsServerFrame(0x08, Buffer.alloc(0));
+  for (const client of activeSessionsByCode.values()) {
+    client.closed = true;
+    client.rxRemainder = Buffer.alloc(0);
+    clearClientTimers(client);
+    commandTracker.failBySession(client.sessionId, 'DEVICE_DISCONNECTED');
+    try {
+      if (client.socket.writable && !client.socket.destroyed) {
+        client.socket.write(closeFrame);
+      }
+      client.socket.end();
+    } catch {
+      // Ignore close race
+    }
+  }
+  activeSessionsByCode.clear();
+  sessionEpochGuard.clearAll();
+}
+
+export interface Esp32BinaryDecodeResult {
+  samples: number[][];
+  nextRemainder: Buffer;
+  skippedBytes: number;
+  nonFiniteFrames: number;
+}
+
+/**
+ * Decodes 197-byte ESP32 ADS1299 binary frames across WebSocket message boundaries,
+ * resynchronizing byte-by-byte on corrupt prefixes and rejecting any frame containing NaN/Infinity.
+ */
+export function decodeEsp32BinaryStream(
+  remainder: Buffer,
+  payload: Buffer,
+): Esp32BinaryDecodeResult {
+  const buf = remainder.length > 0 ? Buffer.concat([remainder, payload]) : payload;
+  const samples: number[][] = [];
+  let offset = 0;
+  let skippedBytes = 0;
+  let nonFiniteFrames = 0;
+
+  while (offset < buf.length) {
+    if (buf[offset] !== ESP32_HEADER_0) {
+      offset += 1;
+      skippedBytes += 1;
+      continue;
+    }
+
+    const avail = buf.length - offset;
+    if (avail < ESP32_FRAME_SIZE) {
+      if (avail >= 2 && buf[offset + 1] !== ESP32_HEADER_1) {
+        offset += 1;
+        skippedBytes += 1;
+        continue;
+      }
+      if (avail >= 3 && buf[offset + 2] !== ESP32_HEADER_2) {
+        offset += 1;
+        skippedBytes += 1;
+        continue;
+      }
+      if (avail >= 4 && buf[offset + 3] !== ESP32_HEADER_3) {
+        offset += 1;
+        skippedBytes += 1;
+        continue;
+      }
+      break;
+    }
+
+    if (
+      buf[offset + 1] === ESP32_HEADER_1 &&
+      buf[offset + 2] === ESP32_HEADER_2 &&
+      buf[offset + 3] === ESP32_HEADER_3 &&
+      buf[offset + ESP32_FRAME_SIZE - 1] === ESP32_TAIL
+    ) {
+      const floatBase = offset + 4;
+      const frameRows: number[][] = [];
+      let hasNonFinite = false;
+
+      for (let s = 0; s < ESP32_SAMPLES_PER_FRAME; s++) {
+        const row: number[] = [];
+        for (let ch = 0; ch < ESP32_CHANNELS; ch++) {
+          const val = buf.readFloatLE(floatBase + (s * ESP32_CHANNELS + ch) * 4);
+          if (!Number.isFinite(val)) {
+            hasNonFinite = true;
+            break;
+          }
+          row.push(Math.round(val * 1000) / 1000);
+        }
+        if (hasNonFinite) break;
+        frameRows.push(row);
+      }
+
+      if (hasNonFinite) {
+        nonFiniteFrames += 1;
+      } else {
+        for (const row of frameRows) {
+          samples.push(row);
+        }
+      }
+      offset += ESP32_FRAME_SIZE;
+    } else {
+      offset += 1;
+      skippedBytes += 1;
+    }
+  }
+
+  let nextRemainder = offset < buf.length ? Buffer.from(buf.subarray(offset)) : Buffer.alloc(0);
+  if (nextRemainder.length > MAX_BINARY_REMAINDER_BYTES) {
+    const excess = nextRemainder.length - MAX_BINARY_REMAINDER_BYTES;
+    skippedBytes += excess;
+    nextRemainder = Buffer.from(nextRemainder.subarray(excess));
+  }
+
+  return {
+    samples,
+    nextRemainder,
+    skippedBytes,
+    nonFiniteFrames,
+  };
 }
 
 /**
  * Decodes one or more 197-byte ESP32 ADS1299 binary frames:
  * [0xA5, 0xC2, 0x11, 0xD3] + 48 x float32 LE (6 samples x 8 ch in uV) + [0x5A].
+ * Rejects any frame containing NaN or Infinity samples.
  */
 export function decodeEsp32BinaryFrames(payload: Buffer): number[][] {
-  const samples: number[][] = [];
-  let offset = 0;
+  return decodeEsp32BinaryStream(Buffer.alloc(0), payload).samples;
+}
 
-  while (offset + ESP32_FRAME_SIZE <= payload.length) {
-    if (
-      payload[offset] === ESP32_HEADER_0 &&
-      payload[offset + 1] === ESP32_HEADER_1 &&
-      payload[offset + 2] === ESP32_HEADER_2 &&
-      payload[offset + 3] === ESP32_HEADER_3 &&
-      payload[offset + ESP32_FRAME_SIZE - 1] === ESP32_TAIL
-    ) {
-      const floatBase = offset + 4;
-      for (let s = 0; s < ESP32_SAMPLES_PER_FRAME; s++) {
-        const row: number[] = [];
-        for (let ch = 0; ch < ESP32_CHANNELS; ch++) {
-          const val = payload.readFloatLE(floatBase + (s * ESP32_CHANNELS + ch) * 4);
-          row.push(Number.isFinite(val) ? Math.round(val * 1000) / 1000 : 0);
-        }
-        samples.push(row);
-      }
-      offset += ESP32_FRAME_SIZE;
-    } else {
-      offset += 1;
+export type WsOriginEvaluation =
+  | { allowed: true }
+  | {
+      allowed: false;
+      status: 403;
+      reason: 'Forbidden';
+      code: 'WS_ORIGIN_FORBIDDEN' | 'WS_ORIGIN_REQUIRED';
+    };
+
+export type WsApiKeyExtraction =
+  | { ok: true; apiKey: string | null }
+  | {
+      ok: false;
+      status: 401;
+      reason: 'Unauthorized';
+      code: 'QUERY_KEY_AUTH_DISABLED';
+    };
+
+function getSingleHeader(req: http.IncomingMessage, name: string): string | undefined {
+  const value = req.headers[name.toLowerCase()];
+  if (typeof value === 'string') return value;
+  if (Array.isArray(value)) return value[0];
+  return undefined;
+}
+
+function toOriginCheckRequest(req: http.IncomingMessage): ExpressRequest {
+  return {
+    get(headerName: string) {
+      return getSingleHeader(req, headerName);
+    },
+  } as unknown as ExpressRequest;
+}
+
+function hasDeviceAuthHeader(req: http.IncomingMessage): boolean {
+  const deviceKey = req.headers['x-device-key'];
+  if (typeof deviceKey === 'string' && deviceKey.trim().length > 0) {
+    return true;
+  }
+  const auth = req.headers.authorization;
+  if (typeof auth === 'string' && /^Bearer\s+\S+/i.test(auth.trim())) {
+    return true;
+  }
+  return false;
+}
+
+export function evaluateWsUpgradeOrigin(req: http.IncomingMessage): WsOriginEvaluation {
+  const rawOrigin = req.headers.origin;
+  if (rawOrigin !== undefined) {
+    if (typeof rawOrigin !== 'string') {
+      return {
+        allowed: false,
+        status: 403,
+        reason: 'Forbidden',
+        code: 'WS_ORIGIN_FORBIDDEN',
+      };
+    }
+    const origin = rawOrigin.trim();
+    if (!origin || !isAllowedOrigin(origin, toOriginCheckRequest(req))) {
+      return {
+        allowed: false,
+        status: 403,
+        reason: 'Forbidden',
+        code: 'WS_ORIGIN_FORBIDDEN',
+      };
+    }
+    return { allowed: true };
+  }
+
+  const requireOrigin = (process.env.WS_REQUIRE_ORIGIN ?? '').trim().toLowerCase() === 'true';
+  const hasCookieOrFetchSite =
+    req.headers.cookie !== undefined || req.headers['sec-fetch-site'] !== undefined;
+  const prodUnauthenticated = env.NODE_ENV === 'production' && !hasDeviceAuthHeader(req);
+
+  if (requireOrigin || hasCookieOrFetchSite || prodUnauthenticated) {
+    return {
+      allowed: false,
+      status: 403,
+      reason: 'Forbidden',
+      code: 'WS_ORIGIN_REQUIRED',
+    };
+  }
+
+  return { allowed: true };
+}
+
+export function extractWsDeviceApiKey(
+  req: http.IncomingMessage,
+  parsedUrl: URL,
+): WsApiKeyExtraction {
+  for (const paramName of parsedUrl.searchParams.keys()) {
+    const lower = paramName.toLowerCase();
+    if (lower === 'key' || lower === 'apikey' || lower === 'token') {
+      return {
+        ok: false,
+        status: 401,
+        reason: 'Unauthorized',
+        code: 'QUERY_KEY_AUTH_DISABLED',
+      };
     }
   }
 
-  return samples;
+  const rawDeviceKey = req.headers['x-device-key'];
+  if (typeof rawDeviceKey === 'string' && rawDeviceKey.trim()) {
+    return { ok: true, apiKey: rawDeviceKey.trim() };
+  }
+
+  const rawAuth = req.headers.authorization;
+  if (typeof rawAuth === 'string') {
+    const match = /^Bearer\s+(.+)$/i.exec(rawAuth.trim());
+    if (match?.[1]?.trim()) {
+      return { ok: true, apiKey: match[1].trim() };
+    }
+  }
+
+  return { ok: true, apiKey: null };
 }
 
 function timingSafeHexEqual(a: string, b: string): boolean {
@@ -185,11 +619,23 @@ function timingSafeHexEqual(a: string, b: string): boolean {
   return timingSafeEqual(bufA, bufB);
 }
 
-function rejectHttpUpgrade(socket: Duplex, statusCode: number, reason: string): void {
+function rejectHttpUpgrade(
+  socket: Duplex,
+  statusCode: number,
+  reason: string,
+  errorCode?: string,
+): void {
   try {
-    socket.write(
-      `HTTP/1.1 ${statusCode} ${reason}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`,
-    );
+    if (errorCode) {
+      const body = JSON.stringify({ error: errorCode });
+      socket.write(
+        `HTTP/1.1 ${statusCode} ${reason}\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: ${Buffer.byteLength(body, 'utf8')}\r\n\r\n${body}`,
+      );
+    } else {
+      socket.write(
+        `HTTP/1.1 ${statusCode} ${reason}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`,
+      );
+    }
   } catch {
     // Ignore write error on closed socket
   }
@@ -197,99 +643,257 @@ function rejectHttpUpgrade(socket: Duplex, statusCode: number, reason: string): 
 }
 
 async function resolveUpgradeDevice(req: http.IncomingMessage, parsedUrl: URL) {
-  const rawCode =
-    parsedUrl.searchParams.get('deviceCode') ??
-    (typeof req.headers['x-device-code'] === 'string' ? req.headers['x-device-code'] : null);
-  const rawKey =
-    parsedUrl.searchParams.get('key') ??
-    (typeof req.headers['x-device-key'] === 'string' ? req.headers['x-device-key'] : null);
+  const queryCode = parsedUrl.searchParams.get('deviceCode')?.trim() ?? '';
+  const headerCode = getSingleHeader(req, 'x-device-code')?.trim() ?? '';
+  const candidateCode = headerCode || queryCode;
 
-  const deviceCode = rawCode?.trim() || null;
-  const apiKey = rawKey?.trim() || null;
-
-  if (deviceCode) {
-    const device =
-      (await prisma.hardwareDevice.findUnique({ where: { deviceCode } })) ??
-      (await prisma.hardwareDevice.findUnique({ where: { deviceCode: deviceCode.toUpperCase() } }));
-
-    if (!device) {
-      return { error: { status: 404, reason: 'Device Not Found' } };
+  const keyExtraction = extractWsDeviceApiKey(req, parsedUrl);
+  if (!keyExtraction.ok) {
+    if (candidateCode && isValidDeviceCode(candidateCode)) {
+      packetDiagnosticsTracker.recordLifecycleEvent(candidateCode, 'AUTH_FAILED', keyExtraction.code);
     }
-
-    if (apiKey) {
-      const providedHash = sha256(apiKey);
-      if (!timingSafeHexEqual(providedHash, device.apiKeyHash)) {
-        return { error: { status: 401, reason: 'Unauthorized' } };
-      }
-      return { device };
-    }
-
-    if (isProduction) {
-      return { error: { status: 401, reason: 'Unauthorized' } };
-    }
-    return { device };
+    return {
+      error: {
+        status: keyExtraction.status,
+        reason: keyExtraction.reason,
+        code: keyExtraction.code,
+      },
+    };
   }
 
-  if (apiKey) {
-    const providedHash = sha256(apiKey);
-    const device = await prisma.hardwareDevice.findFirst({
-      where: { apiKeyHash: providedHash },
-    });
-    if (!device) {
-      return { error: { status: 401, reason: 'Unauthorized' } };
-    }
-    return { device };
+  if (queryCode && headerCode && normalizeDeviceCode(queryCode) !== normalizeDeviceCode(headerCode)) {
+    return {
+      error: {
+        status: 400,
+        reason: 'Bad Request',
+        code: 'INVALID_DEVICE_CODE',
+      },
+    };
   }
 
-  if (isProduction) {
-    return { error: { status: 401, reason: 'Unauthorized' } };
+  const deviceCode = candidateCode;
+  if (!deviceCode || !isValidDeviceCode(deviceCode)) {
+    return {
+      error: {
+        status: 400,
+        reason: 'Bad Request',
+        code: 'INVALID_DEVICE_CODE',
+      },
+    };
   }
 
-  // Non-production plug-and-play fallback for untouched ESP32 firmware connecting to /ws/hardware
-  const defaultDevice =
-    (await prisma.hardwareDevice.findUnique({ where: { deviceCode: 'NL-HOLTER-01' } })) ??
-    (await prisma.hardwareDevice.findFirst({ orderBy: { createdAt: 'desc' } }));
-
-  if (!defaultDevice) {
-    return { error: { status: 404, reason: 'No Registered Device' } };
+  const apiKey = keyExtraction.apiKey;
+  if (!apiKey) {
+    packetDiagnosticsTracker.recordLifecycleEvent(deviceCode, 'AUTH_FAILED', 'MISSING_DEVICE_KEY');
+    return {
+      error: {
+        status: 401,
+        reason: 'Unauthorized',
+        code: 'MISSING_DEVICE_KEY',
+      },
+    };
   }
-  return { device: defaultDevice };
+
+  const normalizedCode = normalizeDeviceCode(deviceCode);
+  const device =
+    (await prisma.hardwareDevice.findUnique({ where: { deviceCode: normalizedCode } })) ??
+    (normalizedCode !== deviceCode
+      ? await prisma.hardwareDevice.findUnique({ where: { deviceCode } })
+      : null);
+
+  if (!device) {
+    packetDiagnosticsTracker.recordLifecycleEvent(deviceCode, 'AUTH_FAILED', 'DEVICE_AUTH_FAILED');
+    return {
+      error: {
+        status: 401,
+        reason: 'Unauthorized',
+        code: 'DEVICE_AUTH_FAILED',
+      },
+    };
+  }
+
+  if (!device.apiKeyHash) {
+    packetDiagnosticsTracker.recordLifecycleEvent(device.deviceCode, 'AUTH_FAILED', 'DEVICE_KEY_REVOKED');
+    return {
+      error: {
+        status: 401,
+        reason: 'Unauthorized',
+        code: 'DEVICE_KEY_REVOKED',
+      },
+    };
+  }
+
+  const providedHash = sha256(apiKey);
+  if (!timingSafeHexEqual(providedHash, device.apiKeyHash)) {
+    const otherDevice = await prisma.hardwareDevice
+      .findFirst({ where: { apiKeyHash: providedHash }, select: { id: true } })
+      .catch(() => null);
+    const auditTag =
+      otherDevice && otherDevice.id !== device.id
+        ? 'DEVICE_IDENTITY_MISMATCH'
+        : 'DEVICE_AUTH_FAILED';
+    console.warn(`[hardware-ws] auth rejected tag=${auditTag} deviceCode=${device.deviceCode}`);
+    packetDiagnosticsTracker.recordLifecycleEvent(device.deviceCode, 'AUTH_FAILED', auditTag);
+
+    return {
+      error: {
+        status: 401,
+        reason: 'Unauthorized',
+        code: 'DEVICE_AUTH_FAILED',
+      },
+    };
+  }
+
+  return { device };
 }
 
 function registerClient(client: LiveWsClient): void {
-  const key = normalizeCodeKey(client.deviceCode);
-  let set = liveClientsByCode.get(key);
-  if (!set) {
-    set = new Set();
-    liveClientsByCode.set(key, set);
+  const key = normalizeDeviceCode(client.deviceCode);
+  const previous = activeSessionsByCode.get(key);
+
+  sessionEpochGuard.register(client.deviceCode, client.sessionId);
+  activeSessionsByCode.set(key, client);
+
+  if (previous && previous.sessionId !== client.sessionId) {
+    previous.closed = true;
+    previous.rxRemainder = Buffer.alloc(0);
+    clearClientTimers(previous);
+    commandTracker.failBySession(previous.sessionId, 'SESSION_REPLACED');
+    packetDiagnosticsTracker.recordLifecycleEvent(
+      previous.deviceCode,
+      'SESSION_REPLACED',
+      'SESSION_REPLACED',
+      previous.sessionSeq,
+    );
+    closeClientSocket(previous, 4001, 'SESSION_REPLACED');
   }
-  set.add(client);
 }
 
 function unregisterClient(client: LiveWsClient): void {
-  const key = normalizeCodeKey(client.deviceCode);
-  const set = liveClientsByCode.get(key);
-  if (!set) return;
-  set.delete(client);
-  if (set.size === 0) {
-    liveClientsByCode.delete(key);
-    // Mark offline if no sockets remain (ignore errors during test DB resets)
+  clearClientTimers(client);
+  client.rxRemainder = Buffer.alloc(0);
+  client.closed = true;
+
+  if (!sessionEpochGuard.isCurrent(client.deviceCode, client.sessionId)) {
+    return;
+  }
+
+  const key = normalizeDeviceCode(client.deviceCode);
+  sessionEpochGuard.clearIfCurrent(client.deviceCode, client.sessionId);
+  activeSessionsByCode.delete(key);
+
+  commandTracker.failBySession(client.sessionId, 'DEVICE_DISCONNECTED');
+  packetDiagnosticsTracker.recordLifecycleEvent(
+    client.deviceCode,
+    'DISCONNECT',
+    'WS_DISCONNECTED',
+    client.sessionSeq,
+  );
+
+  const previousStatus = client.status;
+  client.status = 'OFFLINE';
+  const lastSeenIso = new Date(client.lastSeenAt).toISOString();
+  const updatedIso = new Date().toISOString();
+
+  // Even when status === 'ALERT', mark device OFFLINE while preserving unacked DeviceAlert rows.
+  prisma.hardwareDevice
+    .updateMany({
+      where: { id: client.deviceId },
+      data: { status: 'OFFLINE', connectionSource: 'NONE' },
+    })
+    .catch(() => undefined);
+
+  realtimeBus.emitToUser(client.ownerId, 'device:heartbeat', {
+    deviceId: client.deviceId,
+    deviceCode: client.deviceCode,
+    sessionId: client.sessionId,
+    sessionSeq: client.sessionSeq,
+    lastSeenAt: lastSeenIso,
+    connectionSource: 'WS_DIRECT',
+    status: 'OFFLINE',
+  });
+
+  emitDeviceStatus({
+    ownerId: client.ownerId,
+    deviceId: client.deviceId,
+    deviceCode: client.deviceCode,
+    status: 'OFFLINE',
+    previousStatus,
+    connectionSource: 'NONE',
+    lastSeenAt: lastSeenIso,
+    sessionId: client.sessionId,
+    sessionSeq: client.sessionSeq,
+    gatewayBootId: null,
+    reason: 'WS_DISCONNECTED',
+    updatedAt: updatedIso,
+  });
+}
+
+function touchSessionActivity(client: LiveWsClient, now = Date.now()): void {
+  if (client.closed || !sessionEpochGuard.isCurrent(client.deviceCode, client.sessionId)) {
+    return;
+  }
+  client.lastSeenAt = now;
+
+  const { heartbeatIntervalMs } = getDeviceProtocolConfig();
+  if (now - client.lastDbTouchAt >= Math.min(10_000, heartbeatIntervalMs)) {
+    client.lastDbTouchAt = now;
     prisma.hardwareDevice
-      .updateMany({
-        where: { id: client.deviceId, status: { in: ['ONLINE', 'STREAMING'] } },
-        data: { status: 'OFFLINE', connectionSource: 'NONE' },
+      .update({
+        where: { id: client.deviceId },
+        data: { lastSeenAt: new Date(now) },
       })
       .catch(() => undefined);
   }
 }
 
+function startClientPingTimer(client: LiveWsClient): void {
+  clearClientTimers(client);
+  const { heartbeatIntervalMs } = getDeviceProtocolConfig();
+  const timer = setInterval(() => {
+    if (
+      client.closed ||
+      !sessionEpochGuard.isCurrent(client.deviceCode, client.sessionId) ||
+      client.socket.destroyed ||
+      !client.socket.writable
+    ) {
+      clearClientTimers(client);
+      return;
+    }
+    try {
+      client.socket.write(encodeWsServerFrame(0x09, Buffer.from(String(Date.now()), 'utf8')));
+    } catch {
+      unregisterClient(client);
+    }
+  }, heartbeatIntervalMs);
+  timer.unref?.();
+  client.pingTimer = timer;
+}
+
+function ensureTtlSweeperRunning(): void {
+  if (ttlSweepTimer) return;
+  const { ttlSweepIntervalMs } = getDeviceProtocolConfig();
+  ttlSweepTimer = setInterval(() => {
+    void runWsTtlSweep();
+  }, ttlSweepIntervalMs);
+  ttlSweepTimer.unref?.();
+}
+
 export function attachHardwareWebSocketServer(httpServer: http.Server): void {
+  ensureTtlSweeperRunning();
+  if (attachedServers.has(httpServer)) return;
+  attachedServers.add(httpServer);
+
   httpServer.on('upgrade', (req, socket, head) => {
     void handleUpgrade(req, socket, head);
   });
+
+  httpServer.on('close', () => {
+    stopWsHeartbeatSweeper();
+  });
 }
 
-async function handleUpgrade(
+export async function handleUpgrade(
   req: http.IncomingMessage,
   socket: Duplex,
   head: Buffer,
@@ -300,9 +904,24 @@ async function handleUpgrade(
   }
 
   const upgradeHeader = String(req.headers.upgrade ?? '').toLowerCase();
-  const wsKey = typeof req.headers['sec-websocket-key'] === 'string' ? req.headers['sec-websocket-key'].trim() : '';
+  const wsKey =
+    typeof req.headers['sec-websocket-key'] === 'string'
+      ? req.headers['sec-websocket-key'].trim()
+      : '';
   if (upgradeHeader !== 'websocket' || !wsKey) {
     rejectHttpUpgrade(socket, 400, 'Bad Request');
+    return;
+  }
+
+  const originEval = evaluateWsUpgradeOrigin(req);
+  if (!originEval.allowed) {
+    rejectHttpUpgrade(socket, originEval.status, originEval.reason, originEval.code);
+    return;
+  }
+
+  const keyExtraction = extractWsDeviceApiKey(req, parsedUrl);
+  if (!keyExtraction.ok) {
+    rejectHttpUpgrade(socket, keyExtraction.status, keyExtraction.reason, keyExtraction.code);
     return;
   }
 
@@ -316,7 +935,8 @@ async function handleUpgrade(
   }
 
   if ('error' in resolved && resolved.error) {
-    rejectHttpUpgrade(socket, resolved.error.status, resolved.error.reason);
+    const errorCode = 'code' in resolved.error ? resolved.error.code : undefined;
+    rejectHttpUpgrade(socket, resolved.error.status, resolved.error.reason, errorCode);
     return;
   }
 
@@ -326,23 +946,48 @@ async function handleUpgrade(
       ? req.headers['x-forwarded-for'].split(',')[0]?.trim() ?? null
       : req.socket.remoteAddress ?? null;
 
+  const previousStatus = device.status;
+  const nextStatus: DeviceStatus = previousStatus === 'ALERT' ? 'ALERT' : 'ONLINE';
+  const now = Date.now();
+  const nowIso = new Date(now).toISOString();
   const client: LiveWsClient = {
     socket,
     deviceId: device.id,
     deviceCode: device.deviceCode,
+    ownerId: device.ownerId,
+    apiKeyHash: device.apiKeyHash,
     ipAddress: remoteAddress,
+    sessionId: sessionEpochGuard.nextSessionId(),
+    sessionSeq: 0,
+    status: nextStatus,
+    connectedAt: now,
+    lastSeenAt: now,
+    lastDbTouchAt: now,
+    lastPongSseAt: 0,
+    pingTimer: null,
+    rxRemainder: Buffer.alloc(0),
+    closed: false,
   };
 
   registerClient(client);
+  packetDiagnosticsTracker.recordLifecycleEvent(
+    client.deviceCode,
+    'CONNECT',
+    'WS_CONNECTED',
+    client.sessionSeq,
+    null,
+    now,
+  );
+  startClientPingTimer(client);
 
   await prisma.hardwareDevice
     .update({
       where: { id: device.id },
       data: {
-        status: device.status === 'ALERT' ? 'ALERT' : 'ONLINE',
+        status: nextStatus,
         connectionSource: 'WS_DIRECT',
         ipAddress: remoteAddress,
-        lastSeenAt: new Date(),
+        lastSeenAt: new Date(now),
       },
     })
     .catch(() => undefined);
@@ -359,14 +1004,37 @@ async function handleUpgrade(
     ].join('\r\n'),
   );
 
+  realtimeBus.emitToUser(client.ownerId, 'device:heartbeat', {
+    deviceId: client.deviceId,
+    deviceCode: client.deviceCode,
+    sessionId: client.sessionId,
+    sessionSeq: client.sessionSeq,
+    lastSeenAt: nowIso,
+    connectionSource: 'WS_DIRECT',
+    status: client.status,
+  });
+
+  emitDeviceStatus({
+    ownerId: client.ownerId,
+    deviceId: client.deviceId,
+    deviceCode: client.deviceCode,
+    status: client.status,
+    previousStatus,
+    connectionSource: 'WS_DIRECT',
+    lastSeenAt: nowIso,
+    sessionId: client.sessionId,
+    sessionSeq: client.sessionSeq,
+    gatewayBootId: null,
+    reason: 'WS_CONNECTED',
+    updatedAt: nowIso,
+  });
+
   let recvBuf: Buffer = Buffer.alloc(0);
   let fragmentedOpcode: number | null = null;
   let fragmentedChunks: Buffer[] = [];
-  let closed = false;
 
   const cleanup = () => {
-    if (closed) return;
-    closed = true;
+    if (client.closed) return;
     unregisterClient(client);
   };
 
@@ -387,6 +1055,7 @@ async function handleUpgrade(
 
     if (opcode === 0x09) {
       // Ping -> Pong
+      touchSessionActivity(client);
       try {
         if (socket.writable && !socket.destroyed) {
           socket.write(encodeWsServerFrame(0x0a, payload));
@@ -399,17 +1068,47 @@ async function handleUpgrade(
 
     if (opcode === 0x0a) {
       // Pong
+      const now = Date.now();
+      touchSessionActivity(client, now);
+      if (
+        !client.closed &&
+        sessionEpochGuard.isCurrent(client.deviceCode, client.sessionId) &&
+        now - client.lastPongSseAt >= WS_PONG_HEARTBEAT_SSE_DEBOUNCE_MS
+      ) {
+        client.lastPongSseAt = now;
+        realtimeBus.emitToUser(client.ownerId, 'device:heartbeat', {
+          deviceId: client.deviceId,
+          deviceCode: client.deviceCode,
+          sessionId: client.sessionId,
+          sessionSeq: client.sessionSeq,
+          lastSeenAt: new Date(client.lastSeenAt).toISOString(),
+          connectionSource: 'WS_DIRECT',
+          status: client.status,
+        });
+      }
       return;
     }
 
     if (opcode === 0x02) {
-      // Binary 197-byte ADS1299 frame(s)
-      const samples = decodeEsp32BinaryFrames(payload);
-      if (samples.length > 0) {
+      // Binary 197-byte ADS1299 frame(s) with cross-WS-frame resync buffer
+      const decoded = decodeEsp32BinaryStream(client.rxRemainder, payload);
+      client.rxRemainder = decoded.nextRemainder;
+
+      if (decoded.skippedBytes > 0) {
+        packetDiagnosticsTracker.recordResync(client.deviceCode, decoded.skippedBytes);
+      }
+      for (let i = 0; i < decoded.nonFiniteFrames; i++) {
+        packetDiagnosticsTracker.recordValidationFailure(client.deviceCode, 'NON_FINITE_FLOAT32', {
+          nonFinite: true,
+        });
+      }
+
+      if (decoded.samples.length > 0) {
+        touchSessionActivity(client);
         void ingestSamples({
           deviceId: client.deviceId,
           deviceCode: client.deviceCode,
-          samples,
+          samples: decoded.samples,
           source: 'WS_DIRECT',
           ipAddress: client.ipAddress ?? undefined,
         }).catch((err) => {
@@ -420,22 +1119,183 @@ async function handleUpgrade(
     }
 
     if (opcode === 0x01) {
-      // Text JSON telemetry frame
       const text = payload.toString('utf8').trim();
       if (!text.startsWith('{')) return;
       try {
         const parsed = JSON.parse(text) as Record<string, unknown>;
+        if (!parsed || typeof parsed !== 'object') return;
+
+        if (parsed.type === 'auth') {
+          const frameCode = typeof parsed.deviceCode === 'string' ? parsed.deviceCode.trim() : '';
+          if (
+            !frameCode ||
+            !isValidDeviceCode(frameCode) ||
+            normalizeDeviceCode(frameCode) !== normalizeDeviceCode(client.deviceCode)
+          ) {
+            packetDiagnosticsTracker.recordLifecycleEvent(
+              client.deviceCode,
+              'AUTH_FAILED',
+              'DEVICE_IDENTITY_MISMATCH',
+              client.sessionSeq,
+            );
+            sendJsonFrame(socket, {
+              type: 'auth_result',
+              ok: false,
+              error: 'DEVICE_IDENTITY_MISMATCH',
+            });
+            closeClientSocket(client, 4003, 'DEVICE_IDENTITY_MISMATCH');
+            cleanup();
+            return;
+          }
+
+          const frameKey =
+            typeof parsed.apiKey === 'string'
+              ? parsed.apiKey.trim()
+              : typeof parsed.deviceKey === 'string'
+                ? parsed.deviceKey.trim()
+                : '';
+
+          if (frameKey && !timingSafeHexEqual(sha256(frameKey), client.apiKeyHash)) {
+            packetDiagnosticsTracker.recordLifecycleEvent(
+              client.deviceCode,
+              'AUTH_FAILED',
+              'DEVICE_AUTH_FAILED',
+              client.sessionSeq,
+            );
+            sendJsonFrame(socket, {
+              type: 'auth_result',
+              ok: false,
+              error: 'DEVICE_AUTH_FAILED',
+            });
+            closeClientSocket(client, 4003, 'DEVICE_AUTH_FAILED');
+            cleanup();
+            return;
+          }
+
+          touchSessionActivity(client);
+          sendJsonFrame(socket, {
+            type: 'auth_result',
+            ok: true,
+            deviceCode: client.deviceCode,
+            sessionId: client.sessionId,
+          });
+          return;
+        }
+
+        if (parsed.type === 'heartbeat') {
+          const frameCode = typeof parsed.deviceCode === 'string' ? parsed.deviceCode.trim() : '';
+          if (
+            !frameCode ||
+            !isValidDeviceCode(frameCode) ||
+            normalizeDeviceCode(frameCode) !== normalizeDeviceCode(client.deviceCode)
+          ) {
+            sendJsonFrame(socket, {
+              type: 'heartbeat_ack',
+              ok: false,
+              error: 'DEVICE_IDENTITY_MISMATCH',
+            });
+            return;
+          }
+
+          const now = Date.now();
+          const seq = typeof parsed.seq === 'number' && Number.isFinite(parsed.seq) ? parsed.seq : null;
+          if (seq !== null) {
+            client.sessionSeq = seq;
+          }
+          touchSessionActivity(client, now);
+          if (!client.closed && sessionEpochGuard.isCurrent(client.deviceCode, client.sessionId)) {
+            realtimeBus.emitToUser(client.ownerId, 'device:heartbeat', {
+              deviceId: client.deviceId,
+              deviceCode: client.deviceCode,
+              sessionId: client.sessionId,
+              sessionSeq: seq ?? client.sessionSeq,
+              lastSeenAt: new Date(client.lastSeenAt).toISOString(),
+              connectionSource: 'WS_DIRECT',
+              status: client.status,
+              seq,
+            });
+          }
+          sendJsonFrame(socket, {
+            type: 'heartbeat_ack',
+            ok: true,
+            deviceCode: client.deviceCode,
+            seq,
+            serverTimeMs: Date.now(),
+          });
+          return;
+        }
+
+        if (parsed.type === 'ack') {
+          const frameCode = typeof parsed.deviceCode === 'string' ? parsed.deviceCode.trim() : '';
+          const commandId = typeof parsed.commandId === 'string' ? parsed.commandId.trim() : '';
+
+          if (
+            !frameCode ||
+            !isValidDeviceCode(frameCode) ||
+            normalizeDeviceCode(frameCode) !== normalizeDeviceCode(client.deviceCode)
+          ) {
+            sendJsonFrame(socket, {
+              type: 'ack_result',
+              ok: false,
+              commandId: commandId || null,
+              reason: 'DEVICE_IDENTITY_MISMATCH',
+            });
+            return;
+          }
+
+          const rawStatus =
+            typeof parsed.status === 'string' ? parsed.status.trim().toUpperCase() : '';
+          const ackStatus =
+            rawStatus === 'FAILED' ||
+            rawStatus === 'ERROR' ||
+            rawStatus === 'NACK' ||
+            parsed.ok === false
+              ? 'FAILED'
+              : 'ACKNOWLEDGED';
+
+          const ackResult = commandTracker.applyAck({
+            commandId,
+            deviceCode: frameCode,
+            status: ackStatus,
+            command: typeof parsed.command === 'string' ? parsed.command : undefined,
+            detail: typeof parsed.detail === 'string' ? parsed.detail : undefined,
+          });
+
+          touchSessionActivity(client);
+
+          if (ackResult.accepted) {
+            void onCommandAckAccepted(ackResult.record).catch((err) => {
+              console.error('[hardware-ws] onCommandAckAccepted failed', err);
+            });
+          }
+
+          sendJsonFrame(socket, {
+            type: 'ack_result',
+            ok: ackResult.accepted,
+            commandId: commandId || null,
+            reason: ackResult.reason,
+          });
+          return;
+        }
+
         if (
-          parsed &&
-          typeof parsed === 'object' &&
-          (parsed.type === 'telemetry' ||
-            'vbat_mv' in parsed ||
-            'vbatMv' in parsed ||
-            'ai_state' in parsed ||
-            'aiState' in parsed ||
-            'rate_sps' in parsed ||
-            'rateSps' in parsed)
+          parsed.type === 'telemetry' ||
+          'vbat_mv' in parsed ||
+          'vbatMv' in parsed ||
+          'ai_state' in parsed ||
+          'aiState' in parsed ||
+          'rate_sps' in parsed ||
+          'rateSps' in parsed
         ) {
+          if (
+            typeof parsed.deviceCode === 'string' &&
+            parsed.deviceCode.trim() &&
+            (!isValidDeviceCode(parsed.deviceCode.trim()) ||
+              normalizeDeviceCode(parsed.deviceCode) !== normalizeDeviceCode(client.deviceCode))
+          ) {
+            return;
+          }
+          touchSessionActivity(client);
           void ingestTelemetry({
             deviceId: client.deviceId,
             deviceCode: client.deviceCode,
@@ -508,7 +1368,7 @@ async function handleUpgrade(
       // Control frames (0x08..0x0A) cannot be fragmented per RFC 6455
       if (opcode >= 0x08) {
         handleCompleteMessage(opcode, payload);
-        if (closed) return;
+        if (client.closed) return;
         continue;
       }
 

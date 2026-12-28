@@ -30,14 +30,46 @@ const PYTHON_PROBE_TIMEOUT_MS = 1200;
 const PYTHON_CIRCUIT_COOLDOWN_MS = 60_000;
 const CASE_TS_CACHE_MAX_SIZE = 32;
 
+export type QeegProvenance = 'PYTHON_QEEG' | 'TS_DSP_FALLBACK' | 'DEGRADED' | 'ERROR';
+
+export type QeegProxyFailureKind =
+  | 'AUTH_ERROR'
+  | 'CLIENT_ERROR'
+  | 'UPSTREAM_ERROR'
+  | 'NETWORK_OR_TIMEOUT'
+  | 'CIRCUIT_OPEN';
+
+export type QeegProxyResult<T> =
+  | { ok: true; status: number; data: T }
+  | { ok: false; kind: 'AUTH_ERROR'; status: 401 | 403; message: string }
+  | { ok: false; kind: 'CLIENT_ERROR'; status: number; data: unknown }
+  | { ok: false; kind: 'UPSTREAM_ERROR'; status: number; message: string }
+  | { ok: false; kind: 'NETWORK_OR_TIMEOUT'; status: 503 | 504; message: string }
+  | { ok: false; kind: 'CIRCUIT_OPEN'; status: 503; message: string };
+
+export type QeegBinaryPayload = {
+  buffer: Buffer;
+  contentType: string;
+  disposition?: string;
+};
+
 let pythonDownUntil = 0;
 const caseTsCache = new Map<string, QeegAnalysisResult>();
 
-function isNetworkOrTimeoutError(err: unknown): boolean {
+function isTimeoutError(err: unknown): boolean {
   if (!(err instanceof Error)) return false;
   if (err.name === 'AbortError' || err.name === 'TimeoutError') return true;
+  if (err.message.toLowerCase().includes('timeout')) return true;
+  const errWithCode = err as Error & { code?: string; cause?: { code?: string } };
+  const code = errWithCode.code ?? errWithCode.cause?.code;
+  return code === 'ETIMEDOUT' || code === 'UND_ERR_CONNECT_TIMEOUT';
+}
+
+function isNetworkOrTimeoutError(err: unknown): boolean {
+  if (!(err instanceof Error)) return false;
+  if (isTimeoutError(err)) return true;
   const msg = err.message.toLowerCase();
-  if (msg.includes('fetch failed') || msg.includes('econnrefused') || msg.includes('timeout')) {
+  if (msg.includes('fetch failed') || msg.includes('econnrefused')) {
     return true;
   }
   const errWithCode = err as Error & { code?: string; cause?: { code?: string } };
@@ -45,10 +77,20 @@ function isNetworkOrTimeoutError(err: unknown): boolean {
   return (
     code === 'ECONNREFUSED' ||
     code === 'ECONNRESET' ||
-    code === 'ETIMEDOUT' ||
     code === 'ENOTFOUND' ||
-    code === 'EHOSTUNREACH' ||
-    code === 'UND_ERR_CONNECT_TIMEOUT'
+    code === 'EHOSTUNREACH'
+  );
+}
+
+function isValidQeegAnalysisPayload(value: unknown): value is QeegAnalysisResult {
+  if (!value || typeof value !== 'object') return false;
+  const candidate = value as Partial<QeegAnalysisResult>;
+  return (
+    candidate.status === 'SUCCESS' &&
+    Array.isArray(candidate.featureVector80) &&
+    candidate.featureVector80.length > 0 &&
+    Boolean(candidate.biomarkers) &&
+    Number.isFinite(candidate.biomarkers?.meanDar)
   );
 }
 
@@ -130,66 +172,168 @@ async function runWithQeegSemaphore<T>(task: () => Promise<T>): Promise<T> {
   }
 }
 
+function buildQeegInternalHeaders(extra?: Record<string, string>): Record<string, string> {
+  const headers: Record<string, string> = { ...(extra ?? {}) };
+  if (env.QEEG_INTERNAL_TOKEN.trim().length > 0) {
+    headers['x-qeeg-internal-token'] = env.QEEG_INTERNAL_TOKEN;
+  }
+  return headers;
+}
+
 async function proxyJson<T>(
   path: string,
   init?: RequestInit,
   timeoutMs = PYTHON_UPSTREAM_TIMEOUT_MS,
-): Promise<T | null> {
+): Promise<QeegProxyResult<T>> {
   if (Date.now() < pythonDownUntil) {
-    return null;
+    return {
+      ok: false,
+      kind: 'CIRCUIT_OPEN',
+      status: 503,
+      message: 'Python qEEG circuit breaker is open',
+    };
   }
   try {
     const base = env.QEEG_SERVICE_URL.replace(/\/+$/, '');
+    const extraHeaders: Record<string, string> = {};
+    if (init?.headers) {
+      new Headers(init.headers).forEach((value, key) => {
+        extraHeaders[key] = value;
+      });
+    }
+    const headers = buildQeegInternalHeaders(extraHeaders);
     const res = await fetch(`${base}${path}`, {
       ...init,
+      ...(Object.keys(headers).length > 0 ? { headers } : {}),
       signal: AbortSignal.timeout(timeoutMs),
     });
-    if (!res.ok) return null;
+    if (res.status === 401 || res.status === 403) {
+      console.error('[qEEG] Internal authentication rejected by FastAPI service', {
+        path,
+        status: res.status,
+      });
+      return {
+        ok: false,
+        kind: 'AUTH_ERROR',
+        status: res.status,
+        message: 'Upstream qEEG authentication rejected',
+      };
+    }
+    if (res.status >= 400 && res.status < 500) {
+      pythonDownUntil = 0;
+      const data = await res.json().catch(() => null);
+      return {
+        ok: false,
+        kind: 'CLIENT_ERROR',
+        status: res.status,
+        data,
+      };
+    }
+    if (!res.ok) {
+      pythonDownUntil = Date.now() + PYTHON_CIRCUIT_COOLDOWN_MS;
+      return {
+        ok: false,
+        kind: 'UPSTREAM_ERROR',
+        status: res.status,
+        message: `Python qEEG upstream returned HTTP ${res.status}`,
+      };
+    }
+    const data = (await res.json()) as T;
     pythonDownUntil = 0;
-    return (await res.json()) as T;
+    return { ok: true, status: res.status, data };
   } catch (err) {
-    if (isNetworkOrTimeoutError(err)) {
+    const timedOut = isTimeoutError(err);
+    if (isNetworkOrTimeoutError(err) || err instanceof Error) {
       pythonDownUntil = Date.now() + PYTHON_CIRCUIT_COOLDOWN_MS;
     }
-    return null;
+    return {
+      ok: false,
+      kind: 'NETWORK_OR_TIMEOUT',
+      status: timedOut ? 504 : 503,
+      message: timedOut ? 'Python qEEG upstream timed out' : 'Python qEEG upstream unreachable',
+    };
   }
 }
 
-async function proxyBinary(
-  path: string,
-): Promise<{ status: number; buffer: Buffer; contentType: string; disposition?: string } | null> {
+async function proxyBinary(path: string): Promise<QeegProxyResult<QeegBinaryPayload>> {
   if (Date.now() < pythonDownUntil) {
-    return null;
+    return {
+      ok: false,
+      kind: 'CIRCUIT_OPEN',
+      status: 503,
+      message: 'Python qEEG circuit breaker is open',
+    };
   }
   try {
     const base = env.QEEG_SERVICE_URL.replace(/\/+$/, '');
+    const headers = buildQeegInternalHeaders();
     const res = await fetch(`${base}${path}`, {
+      ...(Object.keys(headers).length > 0 ? { headers } : {}),
       signal: AbortSignal.timeout(PYTHON_UPSTREAM_TIMEOUT_MS),
     });
-    if (res.status === 400 || res.status === 404) {
-      pythonDownUntil = 0;
-      return {
+    if (res.status === 401 || res.status === 403) {
+      console.error('[qEEG] Internal authentication rejected by FastAPI service', {
+        path,
         status: res.status,
-        buffer: Buffer.alloc(0),
-        contentType: 'application/json',
+      });
+      return {
+        ok: false,
+        kind: 'AUTH_ERROR',
+        status: res.status,
+        message: 'Upstream qEEG authentication rejected',
       };
     }
-    if (!res.ok) return null;
+    if (res.status >= 400 && res.status < 500) {
+      pythonDownUntil = 0;
+      const data = await res.json().catch(() => null);
+      return {
+        ok: false,
+        kind: 'CLIENT_ERROR',
+        status: res.status,
+        data,
+      };
+    }
+    if (!res.ok) {
+      pythonDownUntil = Date.now() + PYTHON_CIRCUIT_COOLDOWN_MS;
+      return {
+        ok: false,
+        kind: 'UPSTREAM_ERROR',
+        status: res.status,
+        message: `Python qEEG upstream returned HTTP ${res.status}`,
+      };
+    }
     const arrayBuf = await res.arrayBuffer();
     const buffer = Buffer.from(arrayBuf);
-    if (buffer.length < 100) return null;
+    if (buffer.length < 100) {
+      pythonDownUntil = Date.now() + PYTHON_CIRCUIT_COOLDOWN_MS;
+      return {
+        ok: false,
+        kind: 'UPSTREAM_ERROR',
+        status: 502,
+        message: 'Python qEEG upstream returned incomplete binary payload',
+      };
+    }
     pythonDownUntil = 0;
     return {
+      ok: true,
       status: res.status,
-      buffer,
-      contentType: res.headers.get('content-type') || 'application/pdf',
-      disposition: res.headers.get('content-disposition') || undefined,
+      data: {
+        buffer,
+        contentType: res.headers.get('content-type') || 'application/pdf',
+        disposition: res.headers.get('content-disposition') || undefined,
+      },
     };
   } catch (err) {
-    if (isNetworkOrTimeoutError(err)) {
+    const timedOut = isTimeoutError(err);
+    if (isNetworkOrTimeoutError(err) || err instanceof Error) {
       pythonDownUntil = Date.now() + PYTHON_CIRCUIT_COOLDOWN_MS;
     }
-    return null;
+    return {
+      ok: false,
+      kind: 'NETWORK_OR_TIMEOUT',
+      status: timedOut ? 504 : 503,
+      message: timedOut ? 'Python qEEG upstream timed out' : 'Python qEEG upstream unreachable',
+    };
   }
 }
 
@@ -238,24 +382,64 @@ qeegRouter.get('/health', async (req, res) => {
     undefined,
     PYTHON_PROBE_TIMEOUT_MS,
   );
-  const pythonServiceAvailable = Boolean(py && py.status === 'ok');
+  const allowTsFallback = env.QEEG_ALLOW_TS_FALLBACK === 'true';
   const isAdmin = req.auth?.role === 'ADMIN';
 
-  if (pythonServiceAvailable && py) {
-    res.json({
+  if (py.ok && py.data.status === 'ok') {
+    res.status(200).json({
       status: 'ok',
+      provenance: 'PYTHON_QEEG' as QeegProvenance,
+      degraded: false,
       pythonServiceAvailable: true,
+      allowTsFallback,
       engineSource: 'python_qeeg_service',
-      categories: Array.isArray(py.categories) ? py.categories : CLINICAL_CATEGORIES,
+      categories: Array.isArray(py.data.categories) ? py.data.categories : CLINICAL_CATEGORIES,
       ...(isAdmin ? { concurrency: getQeegConcurrencyStats() } : {}),
     });
     return;
   }
 
-  res.json({
-    status: 'ok',
+  if (!py.ok && py.kind === 'AUTH_ERROR') {
+    res.status(502).json({
+      status: 'error',
+      error: 'QEEG_UPSTREAM_AUTH_FAILED',
+      provenance: 'ERROR' as QeegProvenance,
+      degraded: true,
+      pythonServiceAvailable: false,
+      allowTsFallback,
+      engineSource: 'none',
+      reason: py.kind,
+      categories: CLINICAL_CATEGORIES,
+      ...(isAdmin ? { concurrency: getQeegConcurrencyStats() } : {}),
+    });
+    return;
+  }
+
+  const failureReason = py.ok ? 'UPSTREAM_UNHEALTHY' : py.kind;
+  if (allowTsFallback) {
+    res.status(200).json({
+      status: 'degraded',
+      provenance: 'TS_DSP_FALLBACK' as QeegProvenance,
+      degraded: true,
+      pythonServiceAvailable: false,
+      allowTsFallback: true,
+      engineSource: 'ts_dsp_fallback',
+      fallbackReason: failureReason,
+      categories: CLINICAL_CATEGORIES,
+      ...(isAdmin ? { concurrency: getQeegConcurrencyStats() } : {}),
+    });
+    return;
+  }
+
+  res.status(503).json({
+    status: 'degraded',
+    error: 'QEEG_SERVICE_UNAVAILABLE',
+    provenance: 'DEGRADED' as QeegProvenance,
+    degraded: true,
     pythonServiceAvailable: false,
-    engineSource: 'ts_dsp_fallback',
+    allowTsFallback: false,
+    engineSource: 'none',
+    reason: failureReason,
     categories: CLINICAL_CATEGORIES,
     ...(isAdmin ? { concurrency: getQeegConcurrencyStats() } : {}),
   });
@@ -267,64 +451,255 @@ qeegRouter.get('/cases', requireQeegAuthOrIngest, async (_req, res) => {
     undefined,
     PYTHON_PROBE_TIMEOUT_MS,
   );
-  if (py && Array.isArray(py.cases) && py.cases.length > 0) {
-    res.json({ cases: py.cases });
+  if (py.ok && Array.isArray(py.data.cases) && py.data.cases.length > 0) {
+    res.status(200).json({
+      cases: py.data.cases,
+      provenance: 'PYTHON_QEEG' as QeegProvenance,
+      degraded: false,
+      engineSource: 'python_qeeg_service',
+    });
     return;
   }
-  res.json({ cases: getBuiltInCases() });
+
+  if (!py.ok && py.kind === 'AUTH_ERROR') {
+    res.status(502).json({
+      error: 'QEEG_UPSTREAM_AUTH_FAILED',
+      provenance: 'ERROR' as QeegProvenance,
+      degraded: true,
+      engineSource: 'none',
+    });
+    return;
+  }
+
+  if (!py.ok && py.kind === 'CLIENT_ERROR') {
+    res.status(py.status).json(
+      py.data ?? {
+        error: 'QEEG_CLIENT_ERROR',
+        provenance: 'ERROR' as QeegProvenance,
+        degraded: false,
+      },
+    );
+    return;
+  }
+
+  const failureReason = py.ok ? 'EMPTY_UPSTREAM_CASES' : py.kind;
+  if (env.QEEG_ALLOW_TS_FALLBACK === 'true') {
+    res.status(200).json({
+      cases: getBuiltInCases(),
+      provenance: 'TS_DSP_FALLBACK' as QeegProvenance,
+      degraded: true,
+      engineSource: 'ts_dsp_fallback',
+      fallbackReason: failureReason,
+    });
+    return;
+  }
+
+  const status = !py.ok && py.kind === 'NETWORK_OR_TIMEOUT' ? py.status : 503;
+  res.status(status).json({
+    error: 'QEEG_SERVICE_UNAVAILABLE',
+    provenance: 'ERROR' as QeegProvenance,
+    degraded: true,
+    reason: failureReason,
+  });
 });
 
 qeegRouter.post('/analyze-case', requireQeegAuthOrIngest, qeegComputeLimiter, async (req, res) => {
   const input = analyzeCaseSchema.parse(req.body);
-  const result = await runWithQeegSemaphore(async () => {
+  const outcome = await runWithQeegSemaphore(async () => {
     const py = await proxyJson<QeegAnalysisResult>('/api/qeeg/analyze-case', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(input),
     });
-    if (py && py.status === 'SUCCESS' && Array.isArray(py.featureVector80)) {
+
+    if (py.ok) {
+      if (isValidQeegAnalysisPayload(py.data)) {
+        return {
+          status: 200,
+          body: {
+            ...py.data,
+            provenance: 'PYTHON_QEEG' as QeegProvenance,
+            degraded: false,
+            engineSource: 'python_qeeg_service' as const,
+            featureSchemaVersion: py.data.featureSchemaVersion ?? PY_FEATURE_SCHEMA_VERSION,
+          },
+        };
+      }
       return {
-        ...py,
-        engineSource: 'python_qeeg_service' as const,
-        featureSchemaVersion: py.featureSchemaVersion ?? PY_FEATURE_SCHEMA_VERSION,
+        status: 502,
+        body: {
+          error: 'QEEG_INVALID_UPSTREAM_RESPONSE',
+          provenance: 'ERROR' as QeegProvenance,
+          degraded: true,
+          engineSource: 'none',
+        },
       };
     }
 
-    const tsResult = analyzeCaseTsCached(input);
-    if (!tsResult) {
-      throw badRequest(`Mã kịch bản qEEG không hợp lệ: ${input.caseId}`);
+    if (py.kind === 'AUTH_ERROR') {
+      return {
+        status: 502,
+        body: {
+          error: 'QEEG_UPSTREAM_AUTH_FAILED',
+          provenance: 'ERROR' as QeegProvenance,
+          degraded: true,
+          engineSource: 'none',
+        },
+      };
     }
-    return tsResult;
+
+    if (py.kind === 'CLIENT_ERROR') {
+      return {
+        status: py.status,
+        body: py.data ?? {
+          error: 'QEEG_CLIENT_ERROR',
+          provenance: 'ERROR' as QeegProvenance,
+          degraded: false,
+        },
+      };
+    }
+
+    if (env.QEEG_ALLOW_TS_FALLBACK === 'true') {
+      const tsResult = analyzeCaseTsCached(input);
+      if (!tsResult) {
+        throw badRequest(`Mã kịch bản qEEG không hợp lệ: ${input.caseId}`);
+      }
+      if (!isValidQeegAnalysisPayload(tsResult)) {
+        return {
+          status: 502,
+          body: {
+            error: 'QEEG_FALLBACK_INVALID',
+            provenance: 'ERROR' as QeegProvenance,
+            degraded: true,
+            engineSource: 'none',
+          },
+        };
+      }
+      return {
+        status: 200,
+        body: {
+          ...tsResult,
+          provenance: 'TS_DSP_FALLBACK' as QeegProvenance,
+          degraded: true,
+          engineSource: 'ts_dsp_fallback' as const,
+          fallbackReason: py.kind,
+        },
+      };
+    }
+
+    return {
+      status: py.kind === 'NETWORK_OR_TIMEOUT' ? py.status : 503,
+      body: {
+        error: 'QEEG_SERVICE_UNAVAILABLE',
+        provenance: 'ERROR' as QeegProvenance,
+        degraded: true,
+        reason: py.kind,
+      },
+    };
   });
 
-  res.json(result);
+  res.status(outcome.status).json(outcome.body);
 });
 
 qeegRouter.post('/analyze-csv', requireQeegAuthOrIngest, qeegComputeLimiter, async (req, res) => {
   const input = analyzeCsvSchema.parse(req.body);
-  const result = await runWithQeegSemaphore(async () => {
+  const outcome = await runWithQeegSemaphore(async () => {
     const py = await proxyJson<QeegAnalysisResult>('/api/qeeg/analyze-csv', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(input),
     });
-    if (py && py.status === 'SUCCESS' && Array.isArray(py.featureVector80)) {
+
+    if (py.ok) {
+      if (isValidQeegAnalysisPayload(py.data)) {
+        return {
+          status: 200,
+          body: {
+            ...py.data,
+            provenance: 'PYTHON_QEEG' as QeegProvenance,
+            degraded: false,
+            engineSource: 'python_qeeg_service' as const,
+            featureSchemaVersion: py.data.featureSchemaVersion ?? PY_FEATURE_SCHEMA_VERSION,
+          },
+        };
+      }
       return {
-        ...py,
-        engineSource: 'python_qeeg_service' as const,
-        featureSchemaVersion: py.featureSchemaVersion ?? PY_FEATURE_SCHEMA_VERSION,
+        status: 502,
+        body: {
+          error: 'QEEG_INVALID_UPSTREAM_RESPONSE',
+          provenance: 'ERROR' as QeegProvenance,
+          degraded: true,
+          engineSource: 'none',
+        },
       };
     }
 
-    try {
-      return analyzeCsvTs(input);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Không thể phân tích file CSV điện não';
-      throw badRequest(msg);
+    if (py.kind === 'AUTH_ERROR') {
+      return {
+        status: 502,
+        body: {
+          error: 'QEEG_UPSTREAM_AUTH_FAILED',
+          provenance: 'ERROR' as QeegProvenance,
+          degraded: true,
+          engineSource: 'none',
+        },
+      };
     }
+
+    if (py.kind === 'CLIENT_ERROR') {
+      return {
+        status: py.status,
+        body: py.data ?? {
+          error: 'QEEG_CLIENT_ERROR',
+          provenance: 'ERROR' as QeegProvenance,
+          degraded: false,
+        },
+      };
+    }
+
+    if (env.QEEG_ALLOW_TS_FALLBACK === 'true') {
+      let tsResult: QeegAnalysisResult;
+      try {
+        tsResult = analyzeCsvTs(input);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Không thể phân tích file CSV điện não';
+        throw badRequest(msg);
+      }
+      if (!isValidQeegAnalysisPayload(tsResult)) {
+        return {
+          status: 502,
+          body: {
+            error: 'QEEG_FALLBACK_INVALID',
+            provenance: 'ERROR' as QeegProvenance,
+            degraded: true,
+            engineSource: 'none',
+          },
+        };
+      }
+      return {
+        status: 200,
+        body: {
+          ...tsResult,
+          provenance: 'TS_DSP_FALLBACK' as QeegProvenance,
+          degraded: true,
+          engineSource: 'ts_dsp_fallback' as const,
+          fallbackReason: py.kind,
+        },
+      };
+    }
+
+    return {
+      status: py.kind === 'NETWORK_OR_TIMEOUT' ? py.status : 503,
+      body: {
+        error: 'QEEG_SERVICE_UNAVAILABLE',
+        provenance: 'ERROR' as QeegProvenance,
+        degraded: true,
+        reason: py.kind,
+      },
+    };
   });
 
-  res.json(result);
+  res.status(outcome.status).json(outcome.body);
 });
 
 qeegRouter.get('/export-pdf-summary', requireQeegAuthOrIngest, qeegComputeLimiter, async (req, res) => {
@@ -334,11 +709,37 @@ qeegRouter.get('/export-pdf-summary', requireQeegAuthOrIngest, qeegComputeLimite
   }
   const normalizedId = resolveCaseId(rawCaseId);
 
-  const pdfPayload = await runWithQeegSemaphore(async () => {
+  const outcome = await runWithQeegSemaphore(async () => {
     const pyPdf = await proxyBinary(
       `/api/qeeg/export-pdf-summary?caseId=${encodeURIComponent(normalizedId)}`,
     );
-    if (pyPdf) {
+
+    if (pyPdf.ok) {
+      return {
+        kind: 'binary' as const,
+        provenance: 'PYTHON_QEEG' as QeegProvenance,
+        degraded: false,
+        buffer: pyPdf.data.buffer,
+        contentType: pyPdf.data.contentType,
+        disposition:
+          pyPdf.data.disposition || `attachment; filename="NeuroLink_qEEG_${normalizedId}.pdf"`,
+      };
+    }
+
+    if (pyPdf.kind === 'AUTH_ERROR') {
+      return {
+        kind: 'json' as const,
+        status: 502,
+        body: {
+          error: 'QEEG_UPSTREAM_AUTH_FAILED',
+          provenance: 'ERROR' as QeegProvenance,
+          degraded: true,
+          engineSource: 'none',
+        },
+      };
+    }
+
+    if (pyPdf.kind === 'CLIENT_ERROR') {
       if (pyPdf.status === 404) {
         throw new AppError(
           404,
@@ -350,32 +751,78 @@ qeegRouter.get('/export-pdf-summary', requireQeegAuthOrIngest, qeegComputeLimite
         throw badRequest(`Tham số xuất báo cáo PDF không hợp lệ: ${rawCaseId}`);
       }
       return {
-        buffer: pyPdf.buffer,
-        contentType: pyPdf.contentType,
-        disposition:
-          pyPdf.disposition || `attachment; filename="NeuroLink_qEEG_${normalizedId}.pdf"`,
+        kind: 'json' as const,
+        status: pyPdf.status,
+        body: pyPdf.data ?? {
+          error: 'QEEG_CLIENT_ERROR',
+          provenance: 'ERROR' as QeegProvenance,
+          degraded: false,
+        },
       };
     }
 
-    const fallbackAnalysis = analyzeCaseTsCached({ caseId: normalizedId });
-    if (!fallbackAnalysis) {
-      throw new AppError(
-        404,
-        'QEEG_CASE_NOT_FOUND',
-        `Không tìm thấy ca chuẩn '${rawCaseId}' để xuất báo cáo PDF.`,
-      );
+    if (env.QEEG_ALLOW_TS_FALLBACK === 'true') {
+      const fallbackAnalysis = analyzeCaseTsCached({ caseId: normalizedId });
+      if (!fallbackAnalysis) {
+        throw new AppError(
+          404,
+          'QEEG_CASE_NOT_FOUND',
+          `Không tìm thấy ca chuẩn '${rawCaseId}' để xuất báo cáo PDF.`,
+        );
+      }
+      const pdfBuffer = generateClinicalPdfFallback(fallbackAnalysis);
+      if (
+        !Buffer.isBuffer(pdfBuffer) ||
+        pdfBuffer.length < 100 ||
+        !pdfBuffer.subarray(0, 5).toString('latin1').startsWith('%PDF-')
+      ) {
+        return {
+          kind: 'json' as const,
+          status: 502,
+          body: {
+            error: 'QEEG_FALLBACK_INVALID',
+            provenance: 'ERROR' as QeegProvenance,
+            degraded: true,
+            engineSource: 'none',
+          },
+        };
+      }
+      return {
+        kind: 'binary' as const,
+        provenance: 'TS_DSP_FALLBACK' as QeegProvenance,
+        degraded: true,
+        fallbackReason: pyPdf.kind,
+        buffer: pdfBuffer,
+        contentType: 'application/pdf',
+        disposition: `attachment; filename="NeuroLink_qEEG_${fallbackAnalysis.caseId}.pdf"`,
+      };
     }
-    const pdfBuffer = generateClinicalPdfFallback(fallbackAnalysis);
+
     return {
-      buffer: pdfBuffer,
-      contentType: 'application/pdf',
-      disposition: `attachment; filename="NeuroLink_qEEG_${fallbackAnalysis.caseId}.pdf"`,
+      kind: 'json' as const,
+      status: pyPdf.kind === 'NETWORK_OR_TIMEOUT' ? pyPdf.status : 503,
+      body: {
+        error: 'QEEG_SERVICE_UNAVAILABLE',
+        provenance: 'ERROR' as QeegProvenance,
+        degraded: true,
+        reason: pyPdf.kind,
+      },
     };
   });
 
-  res.setHeader('Content-Type', pdfPayload.contentType);
-  res.setHeader('Content-Disposition', pdfPayload.disposition);
-  res.send(pdfPayload.buffer);
+  if (outcome.kind === 'json') {
+    res.status(outcome.status).json(outcome.body);
+    return;
+  }
+
+  res.setHeader('Content-Type', outcome.contentType);
+  res.setHeader('Content-Disposition', outcome.disposition);
+  res.setHeader('X-Qeeg-Provenance', outcome.provenance);
+  res.setHeader('X-Qeeg-Degraded', String(outcome.degraded));
+  if (outcome.fallbackReason) {
+    res.setHeader('X-Qeeg-Fallback-Reason', outcome.fallbackReason);
+  }
+  res.status(200).send(outcome.buffer);
 });
 
 qeegRouter.post('/save-to-platform', requireAuth, async (req, res) => {

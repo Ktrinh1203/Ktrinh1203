@@ -15,8 +15,18 @@ const DEFAULT_NODERED_INGEST_SECRET = 'neurolink-nodered-dev-secret';
 const DEFAULT_LEDGER_HMAC_SECRET = 'neurolink-dev-ledger-hmac-secret-change-in-prod-32b';
 const DEFAULT_PAYMENT_WEBHOOK_SECRET = 'neurolink-dev-webhook-hmac-secret-change-in-prod';
 
+function boundedIntEnv(defaultValue: number, min: number, max: number) {
+  return z.preprocess((value) => {
+    if (value === undefined || value === null || value === '') return defaultValue;
+    const parsed = Number(value);
+    if (!Number.isFinite(parsed)) return value;
+    return Math.min(max, Math.max(min, Math.trunc(parsed)));
+  }, z.number().int().min(min).max(max).default(defaultValue));
+}
+
 const envSchema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
+  HOST: z.string().trim().min(1).default('127.0.0.1'),
   PORT: z.coerce.number().int().positive().default(4000),
   DATABASE_URL: z.string().min(1, 'DATABASE_URL is required'),
   CORS_ORIGINS: z
@@ -35,6 +45,9 @@ const envSchema = z.object({
   UPLOAD_DIR: z.string().default('uploads'),
   MAX_UPLOAD_MB: z.coerce.number().positive().max(20).default(5),
   QEEG_SERVICE_URL: z.string().default('http://127.0.0.1:8001'),
+  QEEG_INTERNAL_TOKEN: z.string().default(''),
+  QEEG_ALLOW_TS_FALLBACK: z.enum(['true', 'false']).default('false'),
+  WS_REQUIRE_ORIGIN: z.enum(['true', 'false']).default('false'),
   NODERED_URL: z.string().default('http://127.0.0.1:1880'),
   NODERED_INGEST_SECRET: z.string().min(8).default(DEFAULT_NODERED_INGEST_SECRET),
   LEDGER_HMAC_SECRET: z.string().min(16).default(DEFAULT_LEDGER_HMAC_SECRET),
@@ -50,6 +63,11 @@ const envSchema = z.object({
   STATE_STORE_BACKEND: z.string().optional(),
   STATE_STORE_POSTGRES_OPT_IN: z.string().optional(),
   STATE_STORE_SHADOW_LOG_LIMIT: z.string().optional(),
+  DEVICE_HEARTBEAT_INTERVAL_MS: boundedIntEnv(10_000, 1_000, 60_000),
+  DEVICE_OFFLINE_TTL_MS: boundedIntEnv(30_000, 3_000, 300_000),
+  DEVICE_COMMAND_TIMEOUT_MS: boundedIntEnv(5_000, 500, 60_000),
+  DEVICE_TTL_SWEEP_INTERVAL_MS: boundedIntEnv(5_000, 500, 60_000),
+  DEVICE_IDEMPOTENT_MAX_RETRIES: boundedIntEnv(0, 0, 2),
 });
 
 export type Env = Omit<
@@ -85,6 +103,9 @@ function loadEnv(): Env {
     }
     if (data.NODERED_INGEST_SECRET === DEFAULT_NODERED_INGEST_SECRET) {
       insecureSecrets.push('NODERED_INGEST_SECRET');
+    }
+    if (data.QEEG_INTERNAL_TOKEN.trim().length < 16) {
+      insecureSecrets.push('QEEG_INTERNAL_TOKEN');
     }
     if (insecureSecrets.length > 0) {
       throw new Error(

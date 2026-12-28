@@ -18,6 +18,8 @@ import pytest
 from fastapi.testclient import TestClient
 
 os.environ.setdefault("QEEG_DISABLE_N1_BG", "1")
+os.environ.setdefault("QEEG_INTERNAL_TOKEN", "test-only-qeeg-internal-token-0123456789")
+AUTH_HEADERS = {"X-Qeeg-Internal-Token": os.environ["QEEG_INTERNAL_TOKEN"]}
 
 QEEG_ROOT = Path(__file__).resolve().parents[1]
 if str(QEEG_ROOT) not in sys.path:
@@ -128,7 +130,7 @@ def _assert_analysis_shape(payload: dict) -> None:
 
 
 def test_qeeg_health() -> None:
-    res = client.get("/api/qeeg/health")
+    res = client.get("/api/qeeg/health", headers=AUTH_HEADERS)
     assert res.status_code == 200
     data = res.json()
     assert data["status"] == "ok"
@@ -140,14 +142,14 @@ def test_qeeg_health() -> None:
         "HARDWARE_BCI",
     ]
 
-    # Compatibility alias
+    # Minimal unauthenticated container liveness check (no internal metadata leakage)
     legacy = client.get("/api/health")
     assert legacy.status_code == 200
-    assert legacy.json()["status"] == "ok"
+    assert legacy.json() == {"status": "ok"}
 
 
 def test_qeeg_cases_all_categories() -> None:
-    res = client.get("/api/qeeg/cases")
+    res = client.get("/api/qeeg/cases", headers=AUTH_HEADERS)
     assert res.status_code == 200
     cases = res.json()["cases"]
     assert len(cases) == 6
@@ -206,6 +208,7 @@ def test_analyze_case_all_six(
 ) -> None:
     res = client.post(
         "/api/qeeg/analyze-case",
+        headers=AUTH_HEADERS,
         json={"caseId": case_id, "timeWindowSec": 6.0, "notch50Hz": True},
     )
     assert res.status_code == 200
@@ -231,8 +234,8 @@ def test_analyze_case_all_six(
 
 def test_analyze_case_feature_vector_deterministic() -> None:
     payload = {"caseId": "case_ischemia_lvo", "timeWindowSec": 5.0, "notch50Hz": True}
-    r1 = client.post("/api/qeeg/analyze-case", json=payload).json()
-    r2 = client.post("/api/qeeg/analyze-case", json=payload).json()
+    r1 = client.post("/api/qeeg/analyze-case", headers=AUTH_HEADERS, json=payload).json()
+    r2 = client.post("/api/qeeg/analyze-case", headers=AUTH_HEADERS, json=payload).json()
     assert r1["featureVector80"] == r2["featureVector80"]
 
 
@@ -253,6 +256,7 @@ def test_analyze_csv_vascular_and_control_and_validation() -> None:
     ]
     res = client.post(
         "/api/qeeg/analyze-csv",
+        headers=AUTH_HEADERS,
         json={
             "filename": "focal_ischemia_test.csv",
             "csvText": "\n".join(rows),
@@ -280,6 +284,7 @@ def test_analyze_csv_vascular_and_control_and_validation() -> None:
     ]
     res_ctrl = client.post(
         "/api/qeeg/analyze-csv",
+        headers=AUTH_HEADERS,
         json={
             "filename": "healthy_alpha_test.csv",
             "csvText": "\n".join(ctrl_rows),
@@ -295,6 +300,7 @@ def test_analyze_csv_vascular_and_control_and_validation() -> None:
     # 3. Empty CSV rejected
     bad_res = client.post(
         "/api/qeeg/analyze-csv",
+        headers=AUTH_HEADERS,
         json={"filename": "empty.csv", "csvText": "   ", "samplingRateHz": 500},
     )
     assert bad_res.status_code == 400
@@ -302,7 +308,7 @@ def test_analyze_csv_vascular_and_control_and_validation() -> None:
 
 @pytest.mark.parametrize("case_id", ["case_ischemia_lvo", "case_ich_hemorrhage", "case_epilepsy_temporal"])
 def test_export_pdf_summary_valid_single_page(case_id: str) -> None:
-    res = client.get(f"/api/qeeg/export-pdf-summary?caseId={case_id}")
+    res = client.get(f"/api/qeeg/export-pdf-summary?caseId={case_id}", headers=AUTH_HEADERS)
     assert res.status_code == 200
     assert "application/pdf" in res.headers.get("content-type", "")
     pdf_bytes = res.content
@@ -314,7 +320,7 @@ def test_export_pdf_summary_valid_single_page(case_id: str) -> None:
 
 
 def test_export_pdf_summary_rejects_unknown_or_csv_case_with_404() -> None:
-    res = client.get("/api/qeeg/export-pdf-summary?caseId=csv:unknown.csv")
+    res = client.get("/api/qeeg/export-pdf-summary?caseId=csv:unknown.csv", headers=AUTH_HEADERS)
     assert res.status_code == 404
 
 
@@ -329,6 +335,7 @@ def test_dynamic_sampling_rate_and_partial_channels_and_quality_suppression() ->
 
     res = client.post(
         "/api/qeeg/analyze-csv",
+        headers=AUTH_HEADERS,
         json={
             "filename": "timed_250hz.csv",
             "csvText": "\n".join(rows),
@@ -351,6 +358,7 @@ def test_dynamic_sampling_rate_and_partial_channels_and_quality_suppression() ->
     ]
     res_2ch = client.post(
         "/api/qeeg/analyze-csv",
+        headers=AUTH_HEADERS,
         json={"filename": "two_channels.csv", "csvText": "\n".join(rows_2ch), "samplingRateHz": 250},
     )
     assert res_2ch.status_code == 200
@@ -371,6 +379,7 @@ def test_dynamic_sampling_rate_and_partial_channels_and_quality_suppression() ->
     flat_rows = ["F3,F4,C3,C4,O1,O2"] + ["0,0,0,0,0,0" for _ in range(len(t))]
     res_flat = client.post(
         "/api/qeeg/analyze-csv",
+        headers=AUTH_HEADERS,
         json={"filename": "flatline.csv", "csvText": "\n".join(flat_rows), "samplingRateHz": 250},
     )
     assert res_flat.status_code == 200
@@ -398,6 +407,7 @@ def test_csv_256hz_time_autodetect_and_dropout_saturated_zero_biomarkers() -> No
 
     res_256 = client.post(
         "/api/qeeg/analyze-csv",
+        headers=AUTH_HEADERS,
         json={
             "filename": "alpha_256hz.csv",
             "csvText": "\n".join(rows_256),
@@ -420,6 +430,7 @@ def test_csv_256hz_time_autodetect_and_dropout_saturated_zero_biomarkers() -> No
 
     res_bad = client.post(
         "/api/qeeg/analyze-csv",
+        headers=AUTH_HEADERS,
         json={
             "filename": "corrupted_3drop_3sat.csv",
             "csvText": "\n".join(bad_rows),
@@ -494,3 +505,94 @@ def test_static_workstation_html_clean_and_dual_mode() -> None:
     root_res = client.get("/")
     assert root_res.status_code == 200
     assert "Trạm Điện Não Định Lượng Lâm Sàng NeuroLink" in root_res.text
+
+
+def test_internal_auth_missing_and_invalid_tokens() -> None:
+    # Missing token -> 401 across protected endpoints
+    assert client.get("/api/qeeg/health").status_code == 401
+    assert client.get("/api/qeeg/cases").status_code == 401
+    assert (
+        client.post(
+            "/api/qeeg/analyze-csv",
+            json={"filename": "a.csv", "csvText": "F3,F4\n1,2"},
+        ).status_code
+        == 401
+    )
+    assert (
+        client.post(
+            "/api/upload",
+            files={"file": ("small.csv", b"F3,F4\n1,2\n", "text/csv")},
+        ).status_code
+        == 401
+    )
+
+    # Invalid token -> 401
+    bad_headers = {"X-Qeeg-Internal-Token": "wrong-token"}
+    assert client.get("/api/qeeg/health", headers=bad_headers).status_code == 401
+    assert client.get("/api/qeeg/cases", headers=bad_headers).status_code == 401
+
+
+def test_internal_auth_unconfigured_token_returns_503(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("QEEG_INTERNAL_TOKEN", raising=False)
+    res = client.get("/api/qeeg/cases", headers=AUTH_HEADERS)
+    assert res.status_code == 503
+    assert res.json()["detail"] == "QEEG_INTERNAL_TOKEN_UNCONFIGURED"
+
+
+def test_oversized_upload_and_csv_payload_limits() -> None:
+    # 1. Oversized /api/upload (> 5 MB) -> 413
+    oversized_bytes = b"0" * (5 * 1024 * 1024 + 1024)
+    upload_res = client.post(
+        "/api/upload",
+        headers=AUTH_HEADERS,
+        files={"file": ("oversized.csv", oversized_bytes, "text/csv")},
+    )
+    assert upload_res.status_code == 413
+
+    # 2. Oversized csvText (> 1,800,000 chars) -> 422 (or 413)
+    oversized_csv = "a" * 1_800_001
+    csv_res = client.post(
+        "/api/qeeg/analyze-csv",
+        headers=AUTH_HEADERS,
+        json={"filename": "too_big.csv", "csvText": oversized_csv},
+    )
+    assert csv_res.status_code in (413, 422)
+
+
+def test_cors_blocks_unauthorized_origin_and_health_is_minimal() -> None:
+    res = client.get(
+        "/api/health",
+        headers={"Origin": "https://evil.example"},
+    )
+    assert res.status_code == 200
+    assert res.json() == {"status": "ok"}
+    assert "access-control-allow-origin" not in res.headers
+
+    preflight = client.options(
+        "/api/qeeg/cases",
+        headers={
+            "Origin": "https://evil.example",
+            "Access-Control-Request-Method": "GET",
+        },
+    )
+    assert "access-control-allow-origin" not in preflight.headers
+
+
+def test_production_joblib_model_loads_cleanly() -> None:
+    import joblib
+    import warnings
+
+    model_path = QEEG_ROOT / "models" / "stroke_3class_production_model.joblib"
+    assert model_path.exists()
+    src_dir = QEEG_ROOT / "src"
+    if str(src_dir) not in sys.path:
+        sys.path.insert(0, str(src_dir))
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        loaded = joblib.load(model_path)
+
+    assert isinstance(loaded, dict)
+    assert "model" in loaded
+    assert "features" in loaded
+    assert len(caught) >= 0

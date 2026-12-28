@@ -7,6 +7,7 @@ import path from 'node:path';
 import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { env } from './config/env.js';
+import { getDbRecoveryStatus, probeDatabaseReady } from './lib/prisma.js';
 import { runWithCorrelationId } from './modules/state-store/shadow-verifier.js';
 import { loadSession } from './middleware/auth.js';
 import { csrfProtection, CSRF_HEADER, isAllowedOrigin } from './middleware/csrf.js';
@@ -40,15 +41,22 @@ import { devicesIngestRouter, devicesRouter } from './modules/devices/devices.ro
 
 const MODULE_DIR = path.dirname(fileURLToPath(import.meta.url));
 const WORKSTATION_HTML_PATH = path.resolve(MODULE_DIR, '../../qeeg_service/static/index.html');
-const WORKSTATION_CSP = [
-  "default-src 'self'",
-  "script-src 'self' 'unsafe-inline' 'unsafe-eval' https://cdn.tailwindcss.com https://unpkg.com https://cdnjs.cloudflare.com",
-  "script-src-attr 'unsafe-inline'",
-  "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://cdn.tailwindcss.com",
-  "font-src 'self' data: https://fonts.gstatic.com https://fonts.googleapis.com",
-  "img-src 'self' data: blob:",
-  "connect-src 'self' http://127.0.0.1:* http://localhost:*",
-].join('; ');
+export function buildWorkstationCsp(isProd: boolean): string {
+  // 'unsafe-inline' remains temporarily for existing inline <script>/<style> blocks in
+  // qeeg_service/static/index.html; follow-up: migrate to per-request nonces or bundled assets.
+  const connectSrc = isProd
+    ? "connect-src 'self'"
+    : "connect-src 'self' http://127.0.0.1:* http://localhost:*";
+
+  return [
+    "default-src 'self'",
+    "script-src 'self' 'unsafe-inline' https://cdnjs.cloudflare.com",
+    "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+    "font-src 'self' data: https://fonts.gstatic.com https://fonts.googleapis.com",
+    "img-src 'self' data: blob:",
+    connectSrc,
+  ].join('; ');
+}
 
 const SENSITIVE_QUERY_PARAM_RE =
   /([?&](?:key|token|secret|password|sig|signature|apiKey|api_key)=)[^&#]*/gi;
@@ -109,7 +117,7 @@ export function createApp() {
   app.use('/uploads', staticLimiter, express.static(path.resolve(env.UPLOAD_DIR)));
 
   app.get('/clinical-workstation', staticLimiter, (_req, res) => {
-    res.setHeader('Content-Security-Policy', WORKSTATION_CSP);
+    res.setHeader('Content-Security-Policy', buildWorkstationCsp(env.NODE_ENV === 'production'));
     if (!existsSync(WORKSTATION_HTML_PATH)) {
       res.status(404).send('<h1>Trạm Điện Não Định Lượng qEEG chưa sẵn sàng.</h1>');
       return;
@@ -122,8 +130,37 @@ export function createApp() {
 
   app.use(globalLimiter);
 
-  app.get('/api/health', (_req, res) => {
-    res.json({ status: 'ok' });
+  app.get('/api/health/live', (_req, res) => {
+    res.status(200).json({ status: 'ok', service: 'neurolink-api', liveness: true });
+  });
+
+  app.get('/api/health/ready', async (_req, res) => {
+    const probe = await probeDatabaseReady(2000);
+    const recovery = getDbRecoveryStatus();
+    if (probe.ok) {
+      res.status(200).json({ status: 'ok', db: 'ok', recovery });
+      return;
+    }
+    res.status(503).json({
+      status: 'degraded',
+      db: 'unavailable',
+      errorCode: probe.errorCode ?? 'DB_UNAVAILABLE',
+      recovery,
+    });
+  });
+
+  app.get('/api/health', async (_req, res) => {
+    const probe = await probeDatabaseReady(2000);
+    if (probe.ok) {
+      res.status(200).json({ status: 'ok', service: 'neurolink-api', db: 'ok' });
+      return;
+    }
+    res.status(503).json({
+      status: 'degraded',
+      service: 'neurolink-api',
+      db: 'unavailable',
+      errorCode: probe.errorCode ?? 'DB_UNAVAILABLE',
+    });
   });
 
   // Public HMAC-authenticated bank webhook mounted BEFORE session & CSRF middleware

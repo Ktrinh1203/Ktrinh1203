@@ -1,0 +1,5 @@
+# NeuroLink qEEG Service - Python 3.12 Dev/Test Manifest (E3-007)
+# Pending lockfile verification via `pip-compile` / `uv lock` on Python 3.12 CI container.
+-r requirements.txt
+pytest==8.3.5
+httpx==0.28.1

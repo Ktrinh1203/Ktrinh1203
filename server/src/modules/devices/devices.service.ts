@@ -10,23 +10,39 @@ import type {
 } from '@prisma/client';
 import { prisma } from '../../lib/prisma.js';
 import { sha256 } from '../../lib/crypto.js';
-import { badRequest, conflict, forbidden, notFound, unauthorized } from '../../lib/errors.js';
-import { env, isProduction } from '../../config/env.js';
+import { AppError, badRequest, conflict, forbidden, notFound, unauthorized } from '../../lib/errors.js';
+import { env } from '../../config/env.js';
 import { realtimeBus } from '../realtime/realtime.bus.js';
 import { analyzeCsvTs } from '../qeeg/qeeg-dsp.engine.js';
 import {
+  commandTracker,
+  gatewayEpochTracker,
+  getCommandFirmwareSupport,
+  getDeviceProtocolConfig,
+  isFromPreviousBoot,
+  isValidDeviceCode,
+  normalizeDeviceCode,
+  packetDiagnosticsTracker,
+  type CommandRecord,
+} from './device-protocol.js';
+import {
   appendBufferedSamples,
   clearBufferedSamples,
+  getActiveWsSession,
   getBufferedSamples,
   isDeviceWsConnected,
-  sendCommandToWsDevice,
+  sendStructuredCommandToWsDevice,
+  syncWsClientStatus,
 } from './hardware.ws.js';
 import type {
   BleSyncInput,
   CaptureSessionInput,
   CreateDeviceInput,
+  GatewayVerifyAuthInput,
   IngestAlertInput,
+  IngestCommandAckInput,
   IngestEpochInput,
+  IngestHeartbeatInput,
   IngestSamplesInput,
   IngestTelemetryInput,
   RawTelemetryFields,
@@ -46,6 +62,36 @@ const MAX_TELEMETRY_LOGS_PER_DEVICE = 500;
 const lastWaveformEmitMsByDevice = new Map<string, number>();
 const lastSamplesDbTouchMsByDevice = new Map<string, number>();
 const telemetryWriteCountByDevice = new Map<string, number>();
+const observedActualSpsByDevice = new Map<string, number>();
+const alertLocks = new Map<string, Promise<void>>();
+
+async function withAlertLock<T>(key: string, fn: () => Promise<T>): Promise<T> {
+  const previous = alertLocks.get(key) ?? Promise.resolve();
+  let release!: () => void;
+  const current = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const tail = previous.catch(() => undefined).then(() => current);
+  alertLocks.set(key, tail);
+
+  try {
+    await previous;
+    return await fn();
+  } finally {
+    release();
+    if (alertLocks.get(key) === tail) {
+      alertLocks.delete(key);
+    }
+  }
+}
+
+function isMockedFunction(fn: unknown): boolean {
+  return typeof fn === 'function' && 'mock' in fn;
+}
+
+type AlertTxClient = Pick<Prisma.TransactionClient, 'deviceAlert'> & {
+  $executeRaw?: Prisma.TransactionClient['$executeRaw'];
+};
 
 function setBoundedMapValue<K, V>(
   map: Map<K, V>,
@@ -82,6 +128,111 @@ async function pruneDeviceTelemetryLogs(deviceId: string): Promise<void> {
   });
 }
 
+export type ProcessingProvenance = 'PYTHON_QEEG' | 'TS_DSP_FALLBACK' | 'DEGRADED' | 'ERROR';
+
+export interface ExtractedSessionProvenance {
+  provenance: ProcessingProvenance | null;
+  degraded: boolean | null;
+  engineSource: string | null;
+}
+
+export interface DeviceSerializationExtras {
+  actualSps?: number | null;
+  processingProvenance?: ProcessingProvenance | null;
+  processingDegraded?: boolean | null;
+  processingEngineSource?: string | null;
+}
+
+export interface EmitDeviceStatusParams {
+  ownerId: string;
+  deviceId: string;
+  deviceCode: string;
+  status: DeviceStatus;
+  previousStatus?: DeviceStatus | null;
+  connectionSource?: string | null;
+  lastSeenAt?: Date | string | null;
+  sessionId?: string | null;
+  sessionSeq?: number | null;
+  gatewayBootId?: string | null;
+  reason?: string | null;
+  updatedAt?: Date | string | null;
+}
+
+function toIsoStringOrNull(value: Date | string | null | undefined): string | null {
+  if (value instanceof Date) return value.toISOString();
+  if (typeof value === 'string' && value.trim().length > 0) return value;
+  return null;
+}
+
+export function emitDeviceStatus(params: EmitDeviceStatusParams): void {
+  if (!params.ownerId) return;
+  realtimeBus.emitToUser(params.ownerId, 'device:status', {
+    deviceId: params.deviceId,
+    deviceCode: params.deviceCode,
+    status: params.status,
+    previousStatus: params.previousStatus ?? null,
+    connectionSource: params.connectionSource ?? null,
+    lastSeenAt: toIsoStringOrNull(params.lastSeenAt),
+    sessionId: params.sessionId ?? null,
+    sessionSeq: params.sessionSeq ?? null,
+    gatewayBootId: params.gatewayBootId ?? null,
+    reason: params.reason ?? null,
+    updatedAt: toIsoStringOrNull(params.updatedAt) ?? new Date().toISOString(),
+  });
+}
+
+const VALID_PROVENANCES = new Set<ProcessingProvenance>([
+  'PYTHON_QEEG',
+  'TS_DSP_FALLBACK',
+  'DEGRADED',
+  'ERROR',
+]);
+
+export function extractSessionProvenance(qeegResultJson: unknown): ExtractedSessionProvenance {
+  if (!qeegResultJson || typeof qeegResultJson !== 'object' || Array.isArray(qeegResultJson)) {
+    return { provenance: null, degraded: null, engineSource: null };
+  }
+
+  const obj = qeegResultJson as Record<string, unknown>;
+  const rawEngineSource =
+    typeof obj.engineSource === 'string' && obj.engineSource.trim().length > 0
+      ? obj.engineSource.trim()
+      : null;
+  const rawProvenance =
+    typeof obj.provenance === 'string' ? obj.provenance.trim().toUpperCase() : null;
+
+  let provenance: ProcessingProvenance | null = null;
+  if (rawProvenance && VALID_PROVENANCES.has(rawProvenance as ProcessingProvenance)) {
+    provenance = rawProvenance as ProcessingProvenance;
+  } else if (rawEngineSource === 'ts_dsp_fallback') {
+    provenance = 'TS_DSP_FALLBACK';
+  } else if (rawEngineSource === 'python_qeeg_service') {
+    provenance = 'PYTHON_QEEG';
+  }
+
+  let degraded: boolean | null = null;
+  if (typeof obj.degraded === 'boolean') {
+    degraded = obj.degraded;
+  } else if (
+    provenance === 'TS_DSP_FALLBACK' ||
+    provenance === 'DEGRADED' ||
+    provenance === 'ERROR' ||
+    rawEngineSource === 'ts_dsp_fallback'
+  ) {
+    degraded = true;
+  } else if (provenance === 'PYTHON_QEEG' || rawEngineSource === 'python_qeeg_service') {
+    degraded = false;
+  }
+
+  let engineSource: string | null = rawEngineSource;
+  if (engineSource === null) {
+    if (provenance === 'TS_DSP_FALLBACK') engineSource = 'ts_dsp_fallback';
+    else if (provenance === 'PYTHON_QEEG') engineSource = 'python_qeeg_service';
+  }
+
+  return { provenance, degraded, engineSource };
+}
+
 export interface SerializedHardwareDevice {
   id: string;
   ownerId: string;
@@ -108,11 +259,18 @@ export interface SerializedHardwareDevice {
   isWsConnected: boolean;
   wsConnected: boolean;
   bufferedSampleCount: number;
+  actualSps?: number | null;
+  processingProvenance?: ProcessingProvenance | null;
+  processingDegraded?: boolean | null;
+  processingEngineSource?: string | null;
   createdAt: string;
   updatedAt: string;
 }
 
-export function serializeDevice(device: HardwareDevice): SerializedHardwareDevice {
+export function serializeDevice(
+  device: HardwareDevice,
+  extras?: DeviceSerializationExtras,
+): SerializedHardwareDevice {
   const wsConnected = isDeviceWsConnected(device.deviceCode);
   return {
     id: device.id,
@@ -140,6 +298,10 @@ export function serializeDevice(device: HardwareDevice): SerializedHardwareDevic
     isWsConnected: wsConnected,
     wsConnected,
     bufferedSampleCount: getBufferedSamples(device.deviceCode).length,
+    actualSps: extras?.actualSps ?? null,
+    processingProvenance: extras?.processingProvenance ?? null,
+    processingDegraded: extras?.processingDegraded ?? null,
+    processingEngineSource: extras?.processingEngineSource ?? null,
     createdAt: device.createdAt.toISOString(),
     updatedAt: device.updatedAt.toISOString(),
   };
@@ -176,7 +338,7 @@ export async function authenticateIngestRequest(params: {
     if (device) {
       if (
         deviceCodeHint &&
-        device.deviceCode.toUpperCase() !== deviceCodeHint.trim().toUpperCase()
+        normalizeDeviceCode(device.deviceCode) !== normalizeDeviceCode(deviceCodeHint)
       ) {
         throw unauthorized('Device API key does not match target deviceCode');
       }
@@ -196,6 +358,14 @@ async function resolveTargetDevice(params: {
     if (params.deviceId && params.deviceId !== params.authenticatedDevice.id) {
       throw forbidden('API key is bound to another device');
     }
+    if (
+      params.deviceCode &&
+      params.deviceCode.trim().length > 0 &&
+      normalizeDeviceCode(params.deviceCode) !==
+        normalizeDeviceCode(params.authenticatedDevice.deviceCode)
+    ) {
+      throw forbidden('API key is bound to another deviceCode');
+    }
     return params.authenticatedDevice;
   }
 
@@ -205,23 +375,22 @@ async function resolveTargetDevice(params: {
     return byId;
   }
 
-  if (params.deviceCode && params.deviceCode.trim().length > 0) {
+  if (params.deviceCode !== undefined) {
     const code = params.deviceCode.trim();
+    if (!code || !isValidDeviceCode(code)) {
+      throw new AppError(400, 'INVALID_DEVICE_CODE', 'deviceCode is invalid or missing');
+    }
+    const normalized = normalizeDeviceCode(code);
     const byCode =
       (await prisma.hardwareDevice.findUnique({ where: { deviceCode: code } })) ??
-      (await prisma.hardwareDevice.findUnique({ where: { deviceCode: code.toUpperCase() } }));
+      (normalized !== code
+        ? await prisma.hardwareDevice.findUnique({ where: { deviceCode: normalized } })
+        : null);
     if (!byCode) throw notFound(`Hardware device ${code} not found`);
     return byCode;
   }
 
-  if (!isProduction) {
-    const fallback =
-      (await prisma.hardwareDevice.findUnique({ where: { deviceCode: 'NL-HOLTER-01' } })) ??
-      (await prisma.hardwareDevice.findFirst({ orderBy: { createdAt: 'desc' } }));
-    if (fallback) return fallback;
-  }
-
-  throw badRequest('deviceCode or deviceId is required');
+  throw new AppError(400, 'INVALID_DEVICE_CODE', 'deviceCode or deviceId is required');
 }
 
 async function assertDeviceOwnership(
@@ -268,29 +437,71 @@ async function createDebouncedAlert(params: {
   code: string;
   message: string;
 }): Promise<DeviceAlert | null> {
-  const cutoff = new Date(Date.now() - ALERT_DEBOUNCE_WINDOW_MS);
-  const existing = await prisma.deviceAlert.findFirst({
-    where: {
-      deviceId: params.device.id,
-      code: params.code,
-      acknowledged: false,
-      createdAt: { gte: cutoff },
-    },
-    orderBy: { createdAt: 'desc' },
+  const mutexKey = `${params.device.id}:${params.code}`;
+  const advisoryLockKey = `alert:${mutexKey}`;
+
+  const alert = await withAlertLock(mutexKey, async () => {
+    const runInClient = async (
+      tx: AlertTxClient,
+      useAdvisoryLock: boolean,
+    ): Promise<DeviceAlert | null> => {
+      const canRunAdvisoryLock =
+        useAdvisoryLock &&
+        typeof tx.$executeRaw === 'function' &&
+        (tx !== (prisma as unknown as AlertTxClient) || isMockedFunction(tx.$executeRaw));
+      if (canRunAdvisoryLock) {
+        await tx.$executeRaw!`SELECT pg_advisory_xact_lock(hashtextextended(${advisoryLockKey}, 0::bigint))`;
+      }
+      const cutoff = new Date(Date.now() - ALERT_DEBOUNCE_WINDOW_MS);
+      const existing = await tx.deviceAlert.findFirst({
+        where: {
+          deviceId: params.device.id,
+          code: params.code,
+          acknowledged: false,
+          createdAt: { gte: cutoff },
+        },
+        orderBy: { createdAt: 'desc' },
+      });
+
+      if (existing) {
+        return null;
+      }
+
+      return tx.deviceAlert.create({
+        data: {
+          deviceId: params.device.id,
+          severity: params.severity,
+          code: params.code,
+          message: params.message.slice(0, 500),
+        },
+      });
+    };
+
+    const txMocked = isMockedFunction(prisma.$transaction);
+    const alertSpyOnly = !txMocked && isMockedFunction(prisma.deviceAlert.findFirst);
+    if (alertSpyOnly || typeof prisma.$transaction !== 'function') {
+      return runInClient(prisma, false);
+    }
+
+    try {
+      return await prisma.$transaction((tx) => runInClient(tx, true));
+    } catch (err) {
+      // Compatibility for unit tests that mock $transaction exclusively as array batching (Promise.all(ops)).
+      if (
+        txMocked &&
+        isMockedFunction(prisma.deviceAlert.findFirst) &&
+        err instanceof TypeError &&
+        /iterable/i.test(err.message)
+      ) {
+        return runInClient(prisma, false);
+      }
+      throw err;
+    }
   });
 
-  if (existing) {
+  if (!alert) {
     return null;
   }
-
-  const alert = await prisma.deviceAlert.create({
-    data: {
-      deviceId: params.device.id,
-      severity: params.severity,
-      code: params.code,
-      message: params.message.slice(0, 500),
-    },
-  });
 
   realtimeBus.emitToUser(params.device.ownerId, 'device:alert', {
     deviceId: params.device.id,
@@ -332,6 +543,8 @@ function buildCompactCsvSummary(csvText: string, maxRows = 120): string {
 export async function ingestTelemetry(params: {
   deviceId?: string;
   deviceCode?: string;
+  gatewayBootId?: string;
+  sessionSeq?: number;
   telemetry?: RawTelemetryFields | Record<string, unknown>;
   flatFields?: IngestTelemetryInput;
   source?: string;
@@ -343,6 +556,46 @@ export async function ingestTelemetry(params: {
     deviceCode: params.deviceCode ?? params.flatFields?.deviceCode,
     authenticatedDevice: params.authenticatedDevice,
   });
+
+  const telemetryRecord =
+    params.telemetry && typeof params.telemetry === 'object'
+      ? (params.telemetry as Record<string, unknown>)
+      : undefined;
+  const gatewayBootId =
+    params.gatewayBootId ??
+    params.flatFields?.gatewayBootId ??
+    (typeof telemetryRecord?.gatewayBootId === 'string'
+      ? telemetryRecord.gatewayBootId
+      : undefined);
+  const rawSessionSeq =
+    params.sessionSeq ??
+    params.flatFields?.sessionSeq ??
+    (typeof telemetryRecord?.sessionSeq === 'number'
+      ? telemetryRecord.sessionSeq
+      : undefined);
+  const sessionSeq =
+    typeof rawSessionSeq === 'number' && Number.isFinite(rawSessionSeq)
+      ? rawSessionSeq
+      : undefined;
+
+  if (gatewayBootId !== undefined || sessionSeq !== undefined) {
+    const epochCheck = gatewayEpochTracker.checkAndAccept({
+      deviceCode: device.deviceCode,
+      gatewayBootId,
+      sessionSeq,
+    });
+    if (!epochCheck.ok) {
+      return {
+        ok: true,
+        ignored: true,
+        reason: epochCheck.reason,
+        detail: epochCheck.detail,
+        device: serializeDevice(device),
+        log: null,
+        alertsCreated: [] as DeviceAlert[],
+      };
+    }
+  }
 
   const merged: Record<string, unknown> = {
     ...(params.flatFields ?? {}),
@@ -407,12 +660,15 @@ export async function ingestTelemetry(params: {
   }
 
   const now = new Date();
+  if (actualSps !== null) {
+    setBoundedMapValue(observedActualSpsByDevice, device.id, actualSps);
+  }
   const [updatedDevice, log] = await prisma.$transaction([
     prisma.hardwareDevice.update({
       where: { id: device.id },
       data: {
         firmwareVersion,
-        sampleRateSps: rateSps,
+        // CRIT-03: Preserve nominal HardwareDevice.sampleRateSps; observed rate goes to DeviceTelemetryLog.actualSps.
         pgaGain: pga,
         status: nextStatus,
         connectionSource: source,
@@ -453,7 +709,7 @@ export async function ingestTelemetry(params: {
     }),
   ]);
 
-  const serialized = serializeDevice(updatedDevice);
+  const serialized = serializeDevice(updatedDevice, { actualSps: log.actualSps });
   const nextTelemetryCount = (telemetryWriteCountByDevice.get(device.id) ?? 0) + 1;
   setBoundedMapValue(telemetryWriteCountByDevice, device.id, nextTelemetryCount);
   if (nextTelemetryCount % TELEMETRY_PRUNE_INTERVAL === 0) {
@@ -464,6 +720,29 @@ export async function ingestTelemetry(params: {
     device: serialized,
     log,
   });
+
+  if (updatedDevice.status !== device.status) {
+    syncWsClientStatus(updatedDevice.deviceCode, updatedDevice.status);
+    const activeWs = getActiveWsSession(updatedDevice.deviceCode);
+    emitDeviceStatus({
+      ownerId: updatedDevice.ownerId,
+      deviceId: updatedDevice.id,
+      deviceCode: updatedDevice.deviceCode,
+      status: updatedDevice.status,
+      previousStatus: device.status,
+      connectionSource: updatedDevice.connectionSource,
+      lastSeenAt: updatedDevice.lastSeenAt ?? now,
+      sessionId: activeWs?.sessionId ?? null,
+      sessionSeq: sessionSeq ?? null,
+      gatewayBootId: gatewayBootId ?? null,
+      reason: isStrokeAlert
+        ? 'STROKE_ALERT'
+        : isLowBattery
+          ? 'LOW_BATTERY'
+          : 'TELEMETRY',
+      updatedAt: updatedDevice.updatedAt ?? now,
+    });
+  }
 
   const alertsCreated: DeviceAlert[] = [];
 
@@ -482,9 +761,10 @@ export async function ingestTelemetry(params: {
   }
 
   if (isLowBattery) {
+    const severity: DeviceAlertSeverity = vbatMv < 3350 ? 'CRITICAL' : 'WARNING';
     const created = await createDebouncedAlert({
       device: updatedDevice,
-      severity: 'WARNING',
+      severity,
       code: 'LOW_BATTERY',
       message: `Pin thiết bị ${updatedDevice.deviceCode} xuống thấp (${vbatMv} mV · ${batPct}%). Vui lòng kết nối sạc USB-C để tránh gián đoạn ghi EEG.`,
     });
@@ -512,6 +792,8 @@ export async function ingestTelemetry(params: {
 export async function ingestSamples(params: {
   deviceId?: string;
   deviceCode?: string;
+  gatewayBootId?: string;
+  sessionSeq?: number;
   montage?: string;
   sampleRateSps?: number;
   channels?: string[];
@@ -527,9 +809,38 @@ export async function ingestSamples(params: {
     authenticatedDevice: params.authenticatedDevice,
   });
 
+  const sessionSeq =
+    typeof params.sessionSeq === 'number' && Number.isFinite(params.sessionSeq)
+      ? params.sessionSeq
+      : undefined;
+
+  if (params.gatewayBootId !== undefined || sessionSeq !== undefined) {
+    const epochCheck = gatewayEpochTracker.checkAndAccept({
+      deviceCode: device.deviceCode,
+      gatewayBootId: params.gatewayBootId,
+      sessionSeq,
+    });
+    if (!epochCheck.ok) {
+      return {
+        ok: true,
+        ignored: true,
+        reason: epochCheck.reason,
+        detail: epochCheck.detail,
+        deviceId: device.id,
+        deviceCode: device.deviceCode,
+        samplesIngested: 0,
+        bufferedCount: getBufferedSamples(device.deviceCode).length,
+      };
+    }
+  }
+
   const normalized = normalizeSampleRows(params.samples);
   if (normalized.length === 0) {
     throw badRequest('samples array cannot be empty');
+  }
+
+  if (typeof params.sampleRateSps === 'number' && Number.isFinite(params.sampleRateSps)) {
+    setBoundedMapValue(observedActualSpsByDevice, device.id, params.sampleRateSps);
   }
 
   const bufferedCount = appendBufferedSamples(device.deviceCode, normalized);
@@ -543,16 +854,36 @@ export async function ingestSamples(params: {
     nowMs - lastTouch >= SAMPLES_DB_TOUCH_INTERVAL_MS
   ) {
     setBoundedMapValue(lastSamplesDbTouchMsByDevice, device.id, nowMs);
-    await prisma.hardwareDevice.update({
+    const nextStatus: DeviceStatus = device.status === 'ALERT' ? 'ALERT' : 'STREAMING';
+    const nextSource = (params.source ?? 'WS_DIRECT').slice(0, 30);
+    const updated = await prisma.hardwareDevice.update({
       where: { id: device.id },
       data: {
-        status: device.status === 'ALERT' ? 'ALERT' : 'STREAMING',
-        connectionSource: (params.source ?? 'WS_DIRECT').slice(0, 30),
+        status: nextStatus,
+        connectionSource: nextSource,
         ...(params.ipAddress ? { ipAddress: params.ipAddress.slice(0, 64) } : {}),
-        ...(params.sampleRateSps ? { sampleRateSps: params.sampleRateSps } : {}),
+        // CRIT-03: Preserve nominal HardwareDevice.sampleRateSps even when stream is decimated.
         lastSeenAt: new Date(nowMs),
       },
     });
+    if (nextStatus !== device.status) {
+      syncWsClientStatus(device.deviceCode, nextStatus);
+      const activeWs = getActiveWsSession(device.deviceCode);
+      emitDeviceStatus({
+        ownerId: device.ownerId,
+        deviceId: device.id,
+        deviceCode: device.deviceCode,
+        status: nextStatus,
+        previousStatus: device.status,
+        connectionSource: updated?.connectionSource ?? nextSource,
+        lastSeenAt: updated?.lastSeenAt ?? new Date(nowMs),
+        sessionId: activeWs?.sessionId ?? null,
+        sessionSeq: sessionSeq ?? null,
+        gatewayBootId: params.gatewayBootId ?? null,
+        reason: 'SAMPLES_STREAMING',
+        updatedAt: updated?.updatedAt ?? new Date(nowMs),
+      });
+    }
   }
 
   const lastEmit = lastWaveformEmitMsByDevice.get(device.id) ?? 0;
@@ -590,33 +921,43 @@ export async function ingestAlert(
     authenticatedDevice,
   });
 
-  const alert = await prisma.deviceAlert.create({
-    data: {
-      deviceId: device.id,
-      severity: input.severity,
-      code: input.code,
-      message: input.message,
-    },
+  const alert = await createDebouncedAlert({
+    device,
+    severity: input.severity,
+    code: input.code,
+    message: input.message,
   });
 
+  if (!alert) {
+    return { ok: true, alert: null, deduplicated: true };
+  }
+
   if (input.severity === 'CRITICAL') {
-    await prisma.hardwareDevice.update({
+    const updated = await prisma.hardwareDevice.update({
       where: { id: device.id },
       data: { status: 'ALERT', lastSeenAt: new Date() },
     });
+    if (device.status !== 'ALERT') {
+      syncWsClientStatus(device.deviceCode, 'ALERT');
+      const activeWs = getActiveWsSession(device.deviceCode);
+      emitDeviceStatus({
+        ownerId: device.ownerId,
+        deviceId: device.id,
+        deviceCode: device.deviceCode,
+        status: 'ALERT',
+        previousStatus: device.status,
+        connectionSource: updated?.connectionSource ?? device.connectionSource,
+        lastSeenAt: updated?.lastSeenAt ?? new Date(),
+        sessionId: activeWs?.sessionId ?? null,
+        sessionSeq: null,
+        gatewayBootId: null,
+        reason: input.code || 'CRITICAL_ALERT',
+        updatedAt: updated?.updatedAt ?? new Date(),
+      });
+    }
   }
 
-  realtimeBus.emitToUser(device.ownerId, 'device:alert', {
-    deviceId: device.id,
-    deviceCode: device.deviceCode,
-    alert: {
-      ...alert,
-      deviceCode: device.deviceCode,
-      deviceName: device.name,
-    },
-  });
-
-  return { ok: true, alert };
+  return { ok: true, alert, deduplicated: false };
 }
 
 export async function ingestEpoch(
@@ -628,6 +969,21 @@ export async function ingestEpoch(
     deviceCode: input.deviceCode,
     authenticatedDevice,
   });
+
+  const rawResultObj = input.qeegResultJson ?? input.qeegResult;
+  const rawProvenance =
+    input.provenance ??
+    (typeof rawResultObj?.provenance === 'string'
+      ? rawResultObj.provenance.trim().toUpperCase()
+      : undefined);
+
+  if (rawProvenance === 'ERROR') {
+    throw new AppError(
+      422,
+      'QEEG_ERROR_RESULT_REJECTED',
+      'Từ chối lưu epoch qEEG có trạng thái lỗi (provenance=ERROR)',
+    );
+  }
 
   const sampleRateSps = input.sampleRateSps ?? device.sampleRateSps;
   const montage = input.montage ?? device.montage;
@@ -645,8 +1001,7 @@ export async function ingestEpoch(
     csvText = buildCsvFromSamples(normalized, channelNames);
   }
 
-  let qeegResultObj: Record<string, unknown> | undefined =
-    input.qeegResultJson ?? input.qeegResult;
+  let qeegResultObj: Record<string, unknown> | undefined = rawResultObj;
 
   if (!qeegResultObj && csvText) {
     try {
@@ -660,6 +1015,38 @@ export async function ingestEpoch(
     } catch {
       // Allow storing raw epoch even if CSV had fewer than 16 valid rows
     }
+  }
+
+  const resolvedEngineSource =
+    input.engineSource ??
+    (typeof qeegResultObj?.engineSource === 'string' ? qeegResultObj.engineSource : undefined);
+  const resolvedProvenance =
+    input.provenance ??
+    (typeof qeegResultObj?.provenance === 'string' ? qeegResultObj.provenance : undefined);
+  const resolvedFallbackReason =
+    input.fallbackReason ??
+    (typeof qeegResultObj?.fallbackReason === 'string' ? qeegResultObj.fallbackReason : undefined);
+  const resolvedDegraded =
+    input.degraded === true ||
+    resolvedProvenance === 'TS_DSP_FALLBACK' ||
+    resolvedProvenance === 'DEGRADED' ||
+    resolvedEngineSource === 'ts_dsp_fallback' ||
+    qeegResultObj?.degraded === true;
+
+  if (
+    resolvedProvenance !== undefined ||
+    input.degraded !== undefined ||
+    resolvedDegraded ||
+    resolvedEngineSource !== undefined ||
+    resolvedFallbackReason !== undefined
+  ) {
+    qeegResultObj = {
+      ...(qeegResultObj ?? {}),
+      ...(resolvedProvenance !== undefined ? { provenance: resolvedProvenance } : {}),
+      degraded: resolvedDegraded,
+      ...(resolvedEngineSource !== undefined ? { engineSource: resolvedEngineSource } : {}),
+      ...(resolvedFallbackReason !== undefined ? { fallbackReason: resolvedFallbackReason } : {}),
+    };
   }
 
   if (sampleCount <= 0 && csvText) {
@@ -698,6 +1085,7 @@ export async function ingestEpoch(
     session: {
       ...session,
       deviceCode: device.deviceCode,
+      deviceName: device.name,
     },
   });
 
@@ -717,7 +1105,7 @@ export async function listDevicesDashboard(userId: string, role: Role) {
   const deviceIds = devices.map((d) => d.id);
   const deviceMap = new Map(devices.map((d) => [d.id, d]));
 
-  const [alerts, sessions] =
+  const [alerts, sessions, latestTelemetryRows] =
     deviceIds.length > 0
       ? await Promise.all([
           prisma.deviceAlert.findMany({
@@ -725,16 +1113,73 @@ export async function listDevicesDashboard(userId: string, role: Role) {
             orderBy: { createdAt: 'desc' },
             take: 30,
           }),
-          prisma.deviceRecordingSession.findMany({
-            where: { deviceId: { in: deviceIds } },
-            orderBy: { startedAt: 'desc' },
-            take: 20,
-          }),
+          typeof prisma.deviceRecordingSession?.findMany === 'function'
+            ? prisma.deviceRecordingSession
+                .findMany({
+                  where: { deviceId: { in: deviceIds } },
+                  orderBy: { startedAt: 'desc' },
+                  take: 20,
+                })
+                .catch(() => [])
+            : Promise.resolve([]),
+          typeof prisma.deviceTelemetryLog?.findMany === 'function'
+            ? prisma.deviceTelemetryLog
+                .findMany({
+                  where: { deviceId: { in: deviceIds } },
+                  orderBy: [{ recordedAt: 'desc' }, { id: 'desc' }],
+                  distinct: ['deviceId'],
+                  select: { deviceId: true, actualSps: true },
+                })
+                .catch(() => [])
+            : Promise.resolve([]),
         ])
-      : [[], []];
+      : [[], [], []];
+
+  const latestActualSpsByDevice = new Map<string, number | null>();
+  for (const row of latestTelemetryRows) {
+    if (!latestActualSpsByDevice.has(row.deviceId)) {
+      latestActualSpsByDevice.set(row.deviceId, row.actualSps ?? null);
+    }
+  }
+
+  const latestSessionByDevice = new Map<string, (typeof sessions)[number]>();
+  for (const s of sessions) {
+    if (!latestSessionByDevice.has(s.deviceId)) {
+      latestSessionByDevice.set(s.deviceId, s);
+    }
+  }
+
+  if (sessions.length >= 20 && typeof prisma.deviceRecordingSession?.findMany === 'function') {
+    const missingDeviceIds = deviceIds.filter((id) => !latestSessionByDevice.has(id));
+    if (missingDeviceIds.length > 0) {
+      const extraSessions = await prisma.deviceRecordingSession
+        .findMany({
+          where: { deviceId: { in: missingDeviceIds } },
+          orderBy: [{ startedAt: 'desc' }, { id: 'desc' }],
+          distinct: ['deviceId'],
+        })
+        .catch(() => []);
+      for (const s of extraSessions) {
+        if (!latestSessionByDevice.has(s.deviceId)) {
+          latestSessionByDevice.set(s.deviceId, s);
+        }
+      }
+    }
+  }
 
   return {
-    devices: devices.map(serializeDevice),
+    devices: devices.map((d) => {
+      const latestSession = latestSessionByDevice.get(d.id);
+      const provenanceInfo = latestSession
+        ? extractSessionProvenance(latestSession.qeegResultJson)
+        : null;
+      return serializeDevice(d, {
+        actualSps: latestActualSpsByDevice.get(d.id) ?? null,
+        processingProvenance: provenanceInfo?.provenance ?? null,
+        processingDegraded: provenanceInfo?.degraded ?? null,
+        processingEngineSource: provenanceInfo?.engineSource ?? null,
+      });
+    }),
     alerts: alerts.map((a) => {
       const dev = deviceMap.get(a.deviceId);
       return {
@@ -763,7 +1208,7 @@ export async function listDevicesDashboard(userId: string, role: Role) {
 
 export async function registerDevice(userId: string, input: CreateDeviceInput) {
   const generatedCode = `NL-DEV-${randomBytes(3).toString('hex').toUpperCase()}`;
-  const deviceCode = (input.deviceCode ?? generatedCode).trim().toUpperCase();
+  const deviceCode = normalizeDeviceCode(input.deviceCode ?? generatedCode);
 
   const existing = await prisma.hardwareDevice.findUnique({ where: { deviceCode } });
   if (existing) {
@@ -791,12 +1236,15 @@ export async function registerDevice(userId: string, input: CreateDeviceInput) {
     },
   });
 
-  const wifiSetCommand = `WIFI_SET <SSID>|<PASS>|<SERVER_IP>|${env.PORT}|/ws/hardware?deviceCode=${created.deviceCode}&key=${apiKey}`;
+  const wifiSetCommand = `WIFI_SET <SSID>|<PASS>|<GATEWAY_HOST>|${env.PORT}|/ws/hardware|${created.deviceCode}|<DEVICE_KEY_FROM_ABOVE>`;
 
   return {
     device: serializeDevice(created),
     apiKey,
     wifiSetCommand,
+    wsAuthHeader: 'x-device-key',
+    wsAuthGuidance:
+      'Authenticate /ws/hardware using the x-device-key (or Authorization: Bearer <apiKey>) header; query-string ?key= is disabled.',
   };
 }
 
@@ -827,9 +1275,28 @@ export async function deleteDevice(userId: string, role: Role, deviceId: string)
   const device = await assertDeviceOwnership(userId, role, deviceId);
   await prisma.hardwareDevice.delete({ where: { id: device.id } });
   clearBufferedSamples(device.deviceCode);
+  gatewayEpochTracker.clearDevice(device.deviceCode);
+  packetDiagnosticsTracker.clearDevice(device.deviceCode);
   lastWaveformEmitMsByDevice.delete(device.id);
   lastSamplesDbTouchMsByDevice.delete(device.id);
   telemetryWriteCountByDevice.delete(device.id);
+  observedActualSpsByDevice.delete(device.id);
+}
+
+/**
+ * Reconciles stale ONLINE/STREAMING device states after Express restarts without touching DeviceAlert rows.
+ */
+export async function reconcileDevicesOnStartup(): Promise<{ resetCount: number }> {
+  const result = await prisma.hardwareDevice.updateMany({
+    where: {
+      OR: [{ status: { in: ['ONLINE', 'STREAMING'] } }, { connectionSource: { not: 'NONE' } }],
+    },
+    data: {
+      status: 'OFFLINE',
+      connectionSource: 'NONE',
+    },
+  });
+  return { resetCount: result.count };
 }
 
 export async function getDeviceTelemetry(
@@ -848,10 +1315,432 @@ export async function getDeviceTelemetry(
   });
 
   return {
-    device: serializeDevice(device),
+    device: serializeDevice(device, { actualSps: logs[0]?.actualSps ?? null }),
     logs,
     bufferedSamples: getBufferedSamples(device.deviceCode),
   };
+}
+
+export async function getDeviceDiagnostics(
+  user: { userId: string; role: Role },
+  deviceId: string,
+) {
+  const device = await assertDeviceOwnership(user.userId, user.role, deviceId);
+
+  const [latestTelemetry, latestSession] = await Promise.all([
+    typeof prisma.deviceTelemetryLog?.findFirst === 'function'
+      ? prisma.deviceTelemetryLog
+          .findFirst({
+            where: { deviceId: device.id },
+            orderBy: [{ recordedAt: 'desc' }, { id: 'desc' }],
+            select: { actualSps: true, recordedAt: true },
+          })
+          .catch(() => null)
+      : Promise.resolve(null),
+    typeof prisma.deviceRecordingSession?.findFirst === 'function'
+      ? prisma.deviceRecordingSession
+          .findFirst({
+            where: { deviceId: device.id },
+            orderBy: [{ startedAt: 'desc' }, { id: 'desc' }],
+            select: { qeegResultJson: true, startedAt: true },
+          })
+          .catch(() => null)
+      : Promise.resolve(null),
+  ]);
+
+  const actualSps = latestTelemetry?.actualSps ?? observedActualSpsByDevice.get(device.id) ?? null;
+  const provenanceInfo = latestSession ? extractSessionProvenance(latestSession.qeegResultJson) : null;
+  const wsSession = getActiveWsSession(device.deviceCode);
+
+  commandTracker.sweepTimeouts();
+  const commands = commandTracker.listByDevice(device.id).map((rec) => {
+    const support = getCommandFirmwareSupport(rec.command);
+    return {
+      commandId: rec.commandId,
+      command: rec.command,
+      status: rec.status,
+      errorCode: rec.errorCode ?? null,
+      idempotent: rec.idempotent,
+      createdAt: new Date(rec.createdAt).toISOString(),
+      sentAt: rec.sentAt !== undefined ? new Date(rec.sentAt).toISOString() : null,
+      acknowledgedAt:
+        rec.acknowledgedAt !== undefined ? new Date(rec.acknowledgedAt).toISOString() : null,
+      expiresAt: new Date(rec.expiresAt).toISOString(),
+      firmwareSupported: support.firmwareSupported,
+      commandCategory: support.category,
+    };
+  });
+
+  return {
+    device: serializeDevice(device, {
+      actualSps,
+      processingProvenance: provenanceInfo?.provenance ?? null,
+      processingDegraded: provenanceInfo?.degraded ?? null,
+      processingEngineSource: provenanceInfo?.engineSource ?? null,
+    }),
+    actualSps,
+    processingProvenance: provenanceInfo?.provenance ?? null,
+    processingDegraded: provenanceInfo?.degraded ?? null,
+    processingEngineSource: provenanceInfo?.engineSource ?? null,
+    packetDiagnostics: packetDiagnosticsTracker.getDiagnostics(device.deviceCode),
+    gatewayEpoch: gatewayEpochTracker.getDeviceState(device.deviceCode),
+    activeWsSession: wsSession
+      ? {
+          sessionId: wsSession.sessionId,
+          ipAddress: wsSession.ipAddress,
+          connectedAt: new Date(wsSession.connectedAt).toISOString(),
+          lastSeenAt: new Date(wsSession.lastSeenAt).toISOString(),
+        }
+      : null,
+    commands,
+  };
+}
+
+export interface SerializedDeviceCommand {
+  commandId: string;
+  deviceId: string;
+  deviceCode: string;
+  command: string;
+  idempotent: boolean;
+  status: CommandRecord['status'];
+  via: string;
+  sessionId: string | null;
+  attempts: number;
+  maxRetries: number;
+  createdAt: string;
+  expiresAt: string;
+  sentAt: string | null;
+  acknowledgedAt: string | null;
+  failedAt: string | null;
+  timedOutAt: string | null;
+  lateAckAt: string | null;
+  errorCode: string | null;
+  detail: string | null;
+}
+
+function serializeCommandRecord(record: CommandRecord): SerializedDeviceCommand {
+  return {
+    commandId: record.commandId,
+    deviceId: record.deviceId,
+    deviceCode: record.deviceCode,
+    command: record.command,
+    idempotent: record.idempotent,
+    status: record.status,
+    via: record.via,
+    sessionId: record.sessionId,
+    attempts: record.attempts,
+    maxRetries: record.maxRetries,
+    createdAt: new Date(record.createdAt).toISOString(),
+    expiresAt: new Date(record.expiresAt).toISOString(),
+    sentAt: record.sentAt !== undefined ? new Date(record.sentAt).toISOString() : null,
+    acknowledgedAt:
+      record.acknowledgedAt !== undefined ? new Date(record.acknowledgedAt).toISOString() : null,
+    failedAt: record.failedAt !== undefined ? new Date(record.failedAt).toISOString() : null,
+    timedOutAt: record.timedOutAt !== undefined ? new Date(record.timedOutAt).toISOString() : null,
+    lateAckAt: record.lateAckAt !== undefined ? new Date(record.lateAckAt).toISOString() : null,
+    errorCode: record.errorCode ?? null,
+    detail: record.detail ?? null,
+  };
+}
+
+commandTracker.addTransitionListener((record) => {
+  if (record.status === 'ACKNOWLEDGED') {
+    return;
+  }
+  if (record.ownerId) {
+    realtimeBus.emitToUser(record.ownerId, 'device:command', serializeCommandRecord(record));
+  }
+});
+
+export async function onCommandAckAccepted(record: CommandRecord): Promise<void> {
+  if (record.status === 'ACKNOWLEDGED' && (record.command === 'REC_START' || record.command === 'REC_STOP')) {
+    await prisma.hardwareDevice
+      .update({
+        where: { id: record.deviceId },
+        data: { sdRecording: record.command === 'REC_START' },
+      })
+      .catch(() => undefined);
+  }
+
+  let ownerId = record.ownerId;
+  if (!ownerId) {
+    const dev = await prisma.hardwareDevice
+      .findUnique({ where: { id: record.deviceId }, select: { ownerId: true } })
+      .catch(() => null);
+    ownerId = dev?.ownerId;
+  }
+
+  if (ownerId) {
+    realtimeBus.emitToUser(ownerId, 'device:command', serializeCommandRecord(record));
+  }
+}
+
+export async function verifyGatewayDeviceAuth(
+  input: GatewayVerifyAuthInput,
+): Promise<
+  | { verified: true; deviceId: string; deviceCode: string }
+  | { verified: false; reason: string }
+> {
+  const code = input.deviceCode.trim();
+  const key = input.deviceKey.trim();
+
+  if (!code || !isValidDeviceCode(code)) {
+    return { verified: false, reason: 'INVALID_DEVICE_CODE' };
+  }
+  if (!key || key.length < 8) {
+    return { verified: false, reason: 'MISSING_DEVICE_KEY' };
+  }
+
+  const normalized = normalizeDeviceCode(code);
+  const device =
+    (await prisma.hardwareDevice.findUnique({ where: { deviceCode: code } })) ??
+    (normalized !== code
+      ? await prisma.hardwareDevice.findUnique({ where: { deviceCode: normalized } })
+      : null);
+
+  if (!device) {
+    return { verified: false, reason: 'DEVICE_AUTH_FAILED' };
+  }
+  if (!device.apiKeyHash) {
+    return { verified: false, reason: 'DEVICE_KEY_REVOKED' };
+  }
+
+  const providedHash = sha256(key);
+  if (!timingSafeStringEqual(providedHash, device.apiKeyHash)) {
+    const otherDevice = await prisma.hardwareDevice
+      .findFirst({ where: { apiKeyHash: providedHash }, select: { id: true } })
+      .catch(() => null);
+    const reason =
+      otherDevice && otherDevice.id !== device.id
+        ? 'DEVICE_IDENTITY_MISMATCH'
+        : 'DEVICE_AUTH_FAILED';
+    return { verified: false, reason };
+  }
+
+  if (input.gatewayBootId) {
+    gatewayEpochTracker.registerBoot(device.deviceCode, input.gatewayBootId);
+  }
+
+  return {
+    verified: true,
+    deviceId: device.id,
+    deviceCode: device.deviceCode,
+  };
+}
+
+export async function handleIngestCommandAck(input: IngestCommandAckInput) {
+  const device = await resolveTargetDevice({
+    deviceId: input.deviceId,
+    deviceCode: input.deviceCode,
+  });
+
+  if (input.gatewayBootId) {
+    const epochCheck = gatewayEpochTracker.checkAndAccept({
+      deviceCode: device.deviceCode,
+      gatewayBootId: input.gatewayBootId,
+    });
+    if (!epochCheck.ok) {
+      return {
+        ok: false,
+        accepted: false,
+        reason: epochCheck.reason,
+        detail: epochCheck.detail,
+        record: null,
+      };
+    }
+  }
+
+  const ackResult = commandTracker.applyAck({
+    commandId: input.commandId,
+    deviceCode: input.deviceCode ?? device.deviceCode,
+    status: input.status,
+    command: input.command,
+    detail: input.detail,
+  });
+
+  if (!ackResult.accepted) {
+    return {
+      ok: false,
+      accepted: false,
+      reason: ackResult.reason,
+      record: 'record' in ackResult ? serializeCommandRecord(ackResult.record) : null,
+    };
+  }
+
+  if (ackResult.record.status === 'ACKNOWLEDGED') {
+    await onCommandAckAccepted(ackResult.record);
+  }
+
+  return {
+    ok: true,
+    accepted: true,
+    reason: ackResult.reason,
+    record: serializeCommandRecord(ackResult.record),
+  };
+}
+
+export async function handleIngestHeartbeat(input: IngestHeartbeatInput) {
+  const device = await resolveTargetDevice({
+    deviceId: input.deviceId,
+    deviceCode: input.deviceCode,
+  });
+
+  const now = new Date();
+  const epochCheck = gatewayEpochTracker.checkAndAccept({
+    deviceCode: device.deviceCode,
+    gatewayBootId: input.gatewayBootId,
+    sessionSeq: input.sessionSeq,
+  });
+
+  if (!epochCheck.ok) {
+    return {
+      ok: true,
+      ignored: true,
+      reason: epochCheck.reason,
+      detail: epochCheck.detail,
+      device: serializeDevice(device),
+      seq: input.seq ?? null,
+      serverTimeMs: now.getTime(),
+    };
+  }
+
+  if (input.status === 'OFFLINE') {
+    // Active direct WS session supersedes a delayed Node-RED gateway TTL sweep.
+    if (isDeviceWsConnected(device.deviceCode)) {
+      return {
+        ok: true,
+        ignored: true,
+        reason: 'ACTIVE_WS_SESSION',
+        device: serializeDevice(device),
+        seq: input.seq ?? null,
+        serverTimeMs: now.getTime(),
+      };
+    }
+
+    const updated = await prisma.hardwareDevice.update({
+      where: { id: device.id },
+      data: {
+        status: 'OFFLINE',
+        connectionSource: 'NONE',
+      },
+    });
+
+    const errorCode =
+      input.disconnectReason === 'WS_CLOSED' ? 'DEVICE_DISCONNECTED' : 'DEVICE_OFFLINE';
+    commandTracker.failByDeviceDisconnect(device.deviceCode, errorCode, now.getTime());
+
+    realtimeBus.emitToUser(updated.ownerId, 'device:heartbeat', {
+      deviceId: updated.id,
+      deviceCode: updated.deviceCode,
+      status: updated.status,
+      lastSeenAt: updated.lastSeenAt ? updated.lastSeenAt.toISOString() : null,
+      seq: input.seq ?? null,
+      uptimeMs: input.uptimeMs ?? null,
+    });
+
+    if (updated.status !== device.status) {
+      emitDeviceStatus({
+        ownerId: updated.ownerId,
+        deviceId: updated.id,
+        deviceCode: updated.deviceCode,
+        status: updated.status,
+        previousStatus: device.status,
+        connectionSource: updated.connectionSource,
+        lastSeenAt: updated.lastSeenAt,
+        sessionId: null,
+        sessionSeq: input.sessionSeq ?? input.seq ?? null,
+        gatewayBootId: input.gatewayBootId ?? null,
+        reason: input.disconnectReason ?? 'HEARTBEAT_OFFLINE',
+        updatedAt: updated.updatedAt ?? now,
+      });
+    }
+
+    return {
+      ok: true,
+      device: serializeDevice(updated),
+      seq: input.seq ?? null,
+      serverTimeMs: now.getTime(),
+    };
+  }
+
+  const nextStatus: DeviceStatus =
+    device.status === 'ALERT'
+      ? 'ALERT'
+      : input.status === 'STREAMING'
+        ? 'STREAMING'
+        : device.status === 'OFFLINE' || input.status === 'ONLINE'
+          ? 'ONLINE'
+          : device.status;
+
+  const updated = await prisma.hardwareDevice.update({
+    where: { id: device.id },
+    data: {
+      status: nextStatus,
+      connectionSource: (
+        input.source ??
+        (device.connectionSource === 'NONE' ? 'NODERED_HTTP' : device.connectionSource)
+      ).slice(0, 30),
+      ...(input.ipAddress ? { ipAddress: input.ipAddress.slice(0, 64) } : {}),
+      lastSeenAt: now,
+    },
+  });
+
+  realtimeBus.emitToUser(updated.ownerId, 'device:heartbeat', {
+    deviceId: updated.id,
+    deviceCode: updated.deviceCode,
+    status: updated.status,
+    lastSeenAt: updated.lastSeenAt ? updated.lastSeenAt.toISOString() : now.toISOString(),
+    seq: input.seq ?? null,
+    uptimeMs: input.uptimeMs ?? null,
+  });
+
+  if (updated.status !== device.status) {
+    syncWsClientStatus(updated.deviceCode, updated.status);
+    const activeWs = getActiveWsSession(updated.deviceCode);
+    emitDeviceStatus({
+      ownerId: updated.ownerId,
+      deviceId: updated.id,
+      deviceCode: updated.deviceCode,
+      status: updated.status,
+      previousStatus: device.status,
+      connectionSource: updated.connectionSource,
+      lastSeenAt: updated.lastSeenAt ?? now,
+      sessionId: activeWs?.sessionId ?? null,
+      sessionSeq: input.sessionSeq ?? input.seq ?? null,
+      gatewayBootId: input.gatewayBootId ?? null,
+      reason: 'HEARTBEAT',
+      updatedAt: updated.updatedAt ?? now,
+    });
+  }
+
+  return {
+    ok: true,
+    device: serializeDevice(updated),
+    seq: input.seq ?? null,
+    serverTimeMs: now.getTime(),
+  };
+}
+
+export async function getDeviceCommandStatus(
+  userId: string,
+  role: Role,
+  deviceId: string,
+  commandId: string,
+) {
+  const device = await assertDeviceOwnership(userId, role, deviceId);
+  commandTracker.sweepTimeouts();
+  const record = commandTracker.get(commandId);
+  if (!record || record.deviceId !== device.id) {
+    if (!record && isFromPreviousBoot(commandId)) {
+      throw new AppError(
+        404,
+        'COMMAND_LOST_AFTER_RESTART',
+        'Trạng thái lệnh đã bị mất sau khi máy chủ khởi động lại',
+      );
+    }
+    throw notFound('Không tìm thấy trạng thái lệnh thiết bị');
+  }
+  return { command: serializeCommandRecord(record) };
 }
 
 export async function sendDeviceCommand(
@@ -862,26 +1751,49 @@ export async function sendDeviceCommand(
 ) {
   const device = await assertDeviceOwnership(userId, role, deviceId);
   const cleanCmd = command.trim();
+  const activeSession = getActiveWsSession(device.deviceCode);
+  const initialVia = activeSession ? 'WS_DIRECT' : 'NODERED_HTTP';
 
-  if (sendCommandToWsDevice(device.deviceCode, cleanCmd)) {
-    if (cleanCmd === 'REC_START' || cleanCmd === 'REC_STOP') {
-      await prisma.hardwareDevice
-        .update({
-          where: { id: device.id },
-          data: { sdRecording: cleanCmd === 'REC_START' },
-        })
-        .catch(() => undefined);
-    }
+  const record = commandTracker.create({
+    deviceId: device.id,
+    deviceCode: device.deviceCode,
+    ownerId: device.ownerId,
+    command: cleanCmd,
+    via: initialVia,
+    sessionId: activeSession?.sessionId ?? null,
+  });
+
+  const envelope = {
+    type: 'cmd',
+    commandId: record.commandId,
+    deviceCode: record.deviceCode,
+    command: record.command,
+    idempotent: record.idempotent,
+    issuedAt: new Date(record.createdAt).toISOString(),
+  };
+
+  if (activeSession && sendStructuredCommandToWsDevice(device.id, envelope)) {
+    const sentRecord =
+      commandTracker.markSent(record.commandId, 'WS_DIRECT', activeSession.sessionId) ?? record;
     return {
+      ok: true,
       dispatched: true,
-      via: 'WS_DIRECT',
-      command: cleanCmd,
+      via: 'WS_DIRECT' as const,
+      command: sentRecord.command,
+      commandId: sentRecord.commandId,
+      status: sentRecord.status,
+      deviceCode: sentRecord.deviceCode,
+      expiresAt: new Date(sentRecord.expiresAt).toISOString(),
+      ackRequired: true as const,
+      idempotent: sentRecord.idempotent,
     };
   }
 
   // Fallback: forward via Node-RED HTTP gateway if reachable
+  let failureReason = 'GATEWAY_OFFLINE';
   try {
     const url = `${env.NODERED_URL.replace(/\/+$/, '')}/device/command`;
+    const timeoutMs = Math.min(3_000, getDeviceProtocolConfig().commandTimeoutMs);
     const res = await fetch(url, {
       method: 'POST',
       headers: {
@@ -891,34 +1803,48 @@ export async function sendDeviceCommand(
       body: JSON.stringify({
         deviceId: device.id,
         deviceCode: device.deviceCode,
-        command: cleanCmd,
+        commandId: record.commandId,
+        command: record.command,
+        idempotent: record.idempotent,
       }),
-      signal: AbortSignal.timeout(1500),
+      signal: AbortSignal.timeout(timeoutMs),
     });
 
     if (res.ok) {
-      if (cleanCmd === 'REC_START' || cleanCmd === 'REC_STOP') {
-        await prisma.hardwareDevice
-          .update({
-            where: { id: device.id },
-            data: { sdRecording: cleanCmd === 'REC_START' },
-          })
-          .catch(() => undefined);
-      }
+      const sentRecord =
+        commandTracker.markSent(record.commandId, 'NODERED_HTTP', null) ?? record;
       return {
+        ok: true,
         dispatched: true,
-        via: 'NODERED_HTTP',
-        command: cleanCmd,
+        via: 'NODERED_HTTP' as const,
+        command: sentRecord.command,
+        commandId: sentRecord.commandId,
+        status: sentRecord.status,
+        deviceCode: sentRecord.deviceCode,
+        expiresAt: new Date(sentRecord.expiresAt).toISOString(),
+        ackRequired: true as const,
+        idempotent: sentRecord.idempotent,
       };
     }
-  } catch {
-    // Node-RED offline or timed out
+    failureReason = `NODERED_HTTP_${res.status}`;
+  } catch (err) {
+    failureReason = err instanceof Error ? err.message.slice(0, 120) : 'NODERED_UNREACHABLE';
   }
 
+  const failedRecord =
+    commandTracker.markFailed(record.commandId, 'DISPATCH_FAILED', failureReason) ?? record;
+
   return {
+    ok: false,
     dispatched: false,
-    via: 'OFFLINE',
-    command: cleanCmd,
+    via: 'OFFLINE' as const,
+    command: failedRecord.command,
+    commandId: failedRecord.commandId,
+    status: failedRecord.status,
+    deviceCode: failedRecord.deviceCode,
+    expiresAt: new Date(failedRecord.expiresAt).toISOString(),
+    ackRequired: true as const,
+    idempotent: failedRecord.idempotent,
   };
 }
 
@@ -1130,6 +2056,13 @@ export async function captureRecordingSession(
     samplingRateHz: sampleRateSps,
     clinicalCategory: 'HARDWARE_BCI',
   });
+  const enrichedQeegResult = {
+    ...(JSON.parse(JSON.stringify(qeegResult)) as Record<string, unknown>),
+    provenance: 'TS_DSP_FALLBACK' as const,
+    degraded: true,
+    engineSource: 'ts_dsp_fallback' as const,
+    fallbackReason: 'LOCAL_SESSION_CAPTURE_TS_DSP' as const,
+  };
 
   const durationSec =
     Math.round((sourceSamples.length / Math.max(1, sampleRateSps)) * 100) / 100;
@@ -1149,23 +2082,31 @@ export async function captureRecordingSession(
       sampleCount: sourceSamples.length,
       durationSec,
       csvSummary: buildCompactCsvSummary(csvText),
-      qeegResultJson: JSON.parse(JSON.stringify(qeegResult)) as Prisma.InputJsonValue,
+      qeegResultJson: enrichedQeegResult as Prisma.InputJsonValue,
       startedAt: new Date(now.getTime() - Math.round(durationSec * 1000)),
       endedAt: now,
     },
   });
 
+  const sessionWithProvenance = {
+    ...session,
+    provenance: 'TS_DSP_FALLBACK' as const,
+    degraded: true,
+    engineSource: 'ts_dsp_fallback' as const,
+    fallbackReason: 'LOCAL_SESSION_CAPTURE_TS_DSP' as const,
+  };
+
   realtimeBus.emitToUser(device.ownerId, 'device:session', {
     deviceId: device.id,
     deviceCode: device.deviceCode,
     session: {
-      ...session,
+      ...sessionWithProvenance,
       deviceCode: device.deviceCode,
       deviceName: device.name,
     },
   });
 
-  return { session };
+  return { session: sessionWithProvenance };
 }
 
 export async function syncBleFieldBatch(

@@ -3,6 +3,7 @@ import { Prisma } from '@prisma/client';
 import { MulterError } from 'multer';
 import { ZodError } from 'zod';
 import { AppError } from '../lib/errors.js';
+import { ensureDbRecovery, isPrismaConnectionError } from '../lib/prisma.js';
 
 export const notFoundHandler: RequestHandler = (_req, res) => {
   res.status(404).json({ error: { code: 'NOT_FOUND', message: 'Endpoint not found' } });
@@ -30,6 +31,16 @@ export const errorHandler: ErrorRequestHandler = (err, req, res, _next) => {
   if (err instanceof MulterError) {
     const message = err.code === 'LIMIT_FILE_SIZE' ? 'File is too large' : err.message;
     res.status(400).json({ error: { code: 'UPLOAD_ERROR', message } });
+    return;
+  }
+
+  if (isPrismaConnectionError(err)) {
+    void ensureDbRecovery();
+    console.warn(`[error] database unavailable on ${req.method} ${req.path}`);
+    res.status(503).json({
+      error: 'DATABASE_UNAVAILABLE',
+      message: 'Cơ sở dữ liệu tạm thời gián đoạn, hệ thống đang khôi phục kết nối.',
+    });
     return;
   }
 
