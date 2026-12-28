@@ -69,8 +69,10 @@ describe('Unified qEEG Workstation, Neural DB & 4 Startup Pillars', () => {
 
     // 2. qEEG health & cases across all 4 categories
     const healthRes = await request(app).get('/api/qeeg/health').expect(200);
-    expect(healthRes.body.status).toBe('ok');
     expect(['python_qeeg_service', 'ts_dsp_fallback']).toContain(healthRes.body.engineSource);
+    expect(healthRes.body.status).toBe(
+      healthRes.body.engineSource === 'python_qeeg_service' ? 'ok' : 'degraded',
+    );
     expect(healthRes.body.categories).toEqual(
       expect.arrayContaining(['VASCULAR_STROKE', 'EPILEPSY_ICU', 'SLEEP_COGNITIVE', 'HARDWARE_BCI']),
     );

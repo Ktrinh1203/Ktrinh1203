@@ -1,0 +1,319 @@
+{
+  "version": "5d-dep-4c-1.0.0",
+  "effectivePhase": "PHASE 5D-DEP-4C",
+  "deviceCodeContract": {
+    "regex": "^[A-Za-z0-9][A-Za-z0-9._-]{1,39}$",
+    "minLength": 2,
+    "maxLength": 40,
+    "normalization": "trim().toUpperCase()",
+    "allowedLeadingChars": "A-Za-z0-9",
+    "allowedBodyChars": "A-Za-z0-9._-",
+    "sources": [
+      "server/src/modules/devices/device-protocol.ts",
+      "hardware/firmware/esp32_ads1299_bringup/wifi_ws_link.h"
+    ]
+  },
+  "authentication": {
+    "wsUpgradeHeaders": [
+      "x-device-code",
+      "x-device-key"
+    ],
+    "alternateUpgradeHeaders": [
+      "authorization"
+    ],
+    "firstFrameAuth": {
+      "request": {
+        "type": "auth",
+        "deviceCode": "<DEVICE_CODE>",
+        "deviceKey": "<DEVICE_KEY>"
+      },
+      "acceptedKeyAliases": [
+        "deviceKey",
+        "apiKey"
+      ],
+      "responseSuccess": {
+        "type": "auth_result",
+        "ok": true,
+        "deviceCode": "<DEVICE_CODE>",
+        "sessionId": "<SESSION_ID>"
+      },
+      "responseFailure": {
+        "type": "auth_result",
+        "ok": false,
+        "error": "DEVICE_IDENTITY_MISMATCH | DEVICE_AUTH_FAILED | UNAUTHENTICATED"
+      },
+      "closeCodesOnAuthFailure": [
+        4003
+      ]
+    },
+    "queryStringBan": {
+      "bannedParams": [
+        "key",
+        "apiKey",
+        "token"
+      ],
+      "serverRejectStatus": 401,
+      "serverRejectCode": "QUERY_KEY_AUTH_DISABLED",
+      "firmwareSanitization": "WifiWsLink::sanitizeWsPath strips query strings containing key=, apikey=, or token="
+    },
+    "tlsPolicy": {
+      "productionProtocol": "wss://",
+      "localDevProtocol": "ws://",
+      "wssRequiredInProduction": true
+    }
+  },
+  "wifiSetCliFormat": {
+    "canonical": "WIFI_SET <SSID>|<PASS>|<GATEWAY_HOST>|<GATEWAY_PORT>|/ws/hardware|<DEVICE_CODE>|<DEVICE_KEY>",
+    "fullSyntax": "WIFI_SET <ssid>|<pass>|<host>|<port>|<path>[|<device_code>[|<device_key>[|<heartbeat_ms>[|<idle_timeout_ms>]]]]",
+    "defaultPath": "/ws/hardware",
+    "maxAsciiLineLen": 384,
+    "source": "hardware/firmware/esp32_ads1299_bringup/esp32_ads1299_bringup.ino:1168-1226"
+  },
+  "binaryFrame197B": {
+    "frameSizeBytes": 197,
+    "headerHex": [
+      "0xA5",
+      "0xC2",
+      "0x11",
+      "0xD3"
+    ],
+    "headerBytes": [
+      165,
+      194,
+      17,
+      211
+    ],
+    "samplesPerFrame": 6,
+    "channelsPerSample": 8,
+    "totalFloats": 48,
+    "sampleEncoding": "float32_le",
+    "payloadOffsetBytes": 4,
+    "payloadSizeBytes": 192,
+    "trailerOffsetBytes": 196,
+    "trailerHex": "0x5A",
+    "trailerByte": 90,
+    "units": "uV",
+    "channelLabels": [
+      "F3",
+      "F4",
+      "C3",
+      "C4",
+      "O1",
+      "O2",
+      "T3",
+      "T4"
+    ],
+    "decimationRule": {
+      "formula": "decim = r > 500 ? Math.floor(r / 500) : 1",
+      "maxWsEffectiveSps": 500,
+      "source": "hardware/firmware/esp32_ads1299_bringup/wifi_ws_link.h:357"
+    },
+    "firmwareHandoffGaps": {
+      "missingCrc": true,
+      "missingSequenceNumber": true,
+      "missingTimestamp": true,
+      "notes": "Current 197B frame has no CRC checksum and no monotonic sequence/timestamp counter; relies on 4-byte sync header, 0x5A trailer, and RFC 6455/TCP framing. Documented for future firmware v4 framing revision."
+    }
+  },
+  "telemetrySchema": {
+    "messageType": "telemetry",
+    "maxFirmwareJsonBytes": 1400,
+    "requiredSimulationMarkers": {
+      "simulated": true,
+      "source": "SIMULATOR | REPLAY_FIXTURE"
+    },
+    "fields": {
+      "fw": { "alias": "firmwareVersion", "type": "string", "maxLength": 30 },
+      "mode": { "type": "string", "maxLength": 20, "examples": ["EEG", "SHORT", "TEST", "EMG"] },
+      "rate_sps": { "alias": "rateSps", "type": "integer", "min": 1, "max": 16000 },
+      "pga": { "alias": "pgaGain", "type": "integer", "min": 1, "max": 24, "ads1299Values": [1, 2, 4, 6, 8, 12, 24] },
+      "sps": { "alias": "actualSps", "type": "number", "min": 0, "max": 16000 },
+      "sd_rec": { "alias": "sdRec", "type": "boolean" },
+      "markers": { "type": "integer", "min": 0 },
+      "usb_only": { "alias": "usbOnly", "type": "boolean" },
+      "vbat_mv": { "alias": "vbatMv", "type": "integer", "min": 0, "max": 6000, "lowBatteryThresholdMv": 3400, "criticalSaveMv": 3420, "simLowMv": 3300 },
+      "bat_pct": { "alias": "batPct", "type": "integer", "min": 0, "max": 100 },
+      "loff_p": { "alias": "loffMask", "type": "integer", "min": 0, "max": 255 },
+      "loff_n": { "type": "integer", "min": 0, "max": 255, "note": "Simulator/firmware diagnostic negative lead-off bitmask" },
+      "ai_state": { "alias": "aiState", "type": "string", "maxLength": 40, "values": ["NORMAL", "BORDERLINE", "STROKE_ALERT"] },
+      "ai_rf_prob": { "alias": "aiRfProb", "type": "number", "min": 0, "max": 1 },
+      "ai_lr_prob": { "alias": "aiLrProb", "type": "number", "min": 0, "max": 1 },
+      "ai_bsi": { "alias": "aiBsi", "type": "number", "min": 0, "max": 10 },
+      "ai_dar": { "alias": "aiDar", "type": "number", "min": 0, "max": 1000000000000, "note": "Finite non-negative [0, 1e12] matching devices.schemas.ts HIGH-10 flat-alpha guard" },
+      "ai_usable_ch": { "alias": "aiUsableCh", "type": "integer", "min": 0, "max": 16 },
+      "source": { "type": "string", "maxLength": 30 },
+      "simulated": { "type": "boolean" }
+    }
+  },
+  "samplingRate": {
+    "nominal": {
+      "deviceSchemaRangeSps": [125, 4000],
+      "defaultSps": 500
+    },
+    "actualSps": {
+      "rangeSps": [125, 16000],
+      "telemetrySchemaRange": [0, 16000],
+      "ingestSamplesRange": [1, 16000]
+    },
+    "ads1299SupportedRatesSps": [250, 500, 1000, 2000, 4000],
+    "decimationRule": "decim = r > 500 ? Math.floor(r / 500) : 1"
+  },
+  "heartbeatAndTtl": {
+    "heartbeatIntervalMs": { "default": 10000, "min": 1000, "max": 60000 },
+    "offlineTtlMs": { "default": 30000, "min": 3000, "max": 300000, "floorRule": "offlineTtlMs >= 2 * heartbeatIntervalMs" },
+    "ttlSweepIntervalMs": { "min": 500, "max": 60000 },
+    "firmwareRxIdleTimeoutMs": { "default": 30000, "min": 3000, "max": 300000 },
+    "wsCloseCodeTimeout": 4000,
+    "wsCloseReasonTimeout": "HEARTBEAT_TIMEOUT",
+    "gatewayBootId": {
+      "field": "gatewayBootId",
+      "maxLength": 80,
+      "purpose": "Identifies Node-RED/gateway boot epoch; older boots rejected as STALE_SESSION / STALE_GENERATION"
+    },
+    "sessionSeq": {
+      "field": "sessionSeq",
+      "type": "integer",
+      "min": 0,
+      "purpose": "Monotonic sequence per gateway boot/session; regressions rejected as STALE_SESSION / STALE_SESSION_SEQ"
+    },
+    "disconnect": {
+      "wsTextNotice": { "type": "disconnect", "deviceCode": "<DEVICE_CODE>" },
+      "httpHeartbeatOffline": { "status": "OFFLINE", "disconnectReason": "WS_CLOSED | HEARTBEAT_TIMEOUT" }
+    }
+  },
+  "commandLifecycle": {
+    "states": [
+      "PENDING",
+      "SENT",
+      "ACKNOWLEDGED",
+      "FAILED",
+      "TIMEOUT"
+    ],
+    "commandIdFormat": "cmd-<8hexBootTag>-<uuid>",
+    "ackPayload": {
+      "type": "ack",
+      "commandId": "<COMMAND_ID>",
+      "deviceCode": "<DEVICE_CODE>",
+      "command": "<COMMAND>",
+      "status": "ACKNOWLEDGED | FAILED | OK | ERROR | NACK",
+      "detail": "<DETAIL>",
+      "ts": "<UPTIME_MS>"
+    },
+    "terminalErrorCodes": [
+      "COMMAND_TIMEOUT",
+      "DEVICE_OFFLINE",
+      "DEVICE_DISCONNECTED",
+      "SESSION_REPLACED",
+      "DEVICE_NACK",
+      "COMMAND_LOST_AFTER_RESTART",
+      "GATEWAY_OFFLINE",
+      "UNKNOWN_COMMAND",
+      "AUTH_REQUIRED",
+      "DEVICE_IDENTITY_MISMATCH",
+      "EMPTY_COMMAND",
+      "FRAME_TOO_LARGE",
+      "PAYLOAD_TOO_LARGE"
+    ],
+    "ackRejectReasons": [
+      "UNKNOWN_COMMAND_ID",
+      "UNKNOWN_OR_LOST_AFTER_RESTART",
+      "DEVICE_IDENTITY_MISMATCH",
+      "LATE_ACK",
+      "DUPLICATE_ACK"
+    ],
+    "firmwareDedupRingSize": 8,
+    "firmwareNonIdempotentCommands": [
+      "MKR",
+      "REC_START",
+      "REC_STOP",
+      "BLE_BURST",
+      "CFG_RESET",
+      "RECOVER"
+    ],
+    "firmwareConfirmedCommands": {
+      "extendedIno1089to1312": [
+        "AI",
+        "ai",
+        "PWR",
+        "pwr",
+        "RECOVER",
+        "RATE <250|500|1000|2000|4000>",
+        "GAIN <1|2|4|6|8|12|24>",
+        "LOFF <0|1>",
+        "BIAS <0|1>",
+        "CH_MASK <hex>",
+        "CFG_SAVE",
+        "CFG_LOAD",
+        "CFG_RESET",
+        "WIFI_SET <ssid>|<pass>|<host>|<port>|<path>[|<device_code>|<device_key>|<hb_ms>|<idle_ms>]",
+        "WIFI_ON",
+        "WIFI_OFF",
+        "WIFI_STATUS",
+        "BLE_ON",
+        "BLE_OFF",
+        "BLE_STATUS",
+        "BLE_MODE_AUTO",
+        "BLE_MODE_REALTIME",
+        "BLE_BURST",
+        "POWER_SLEEP",
+        "POWER_WAKE",
+        "POWER_STATUS"
+      ],
+      "pcBridgeBaseCommands": [
+        "R",
+        "I",
+        "O",
+        "M0",
+        "M1",
+        "M2",
+        "M3",
+        "MKR",
+        "SD_INIT",
+        "REC_START",
+        "REC_STOP",
+        "SD_LIST",
+        "B460800",
+        "B921600"
+      ]
+    },
+    "gatewayOnlyCommands": [
+      "STATUS",
+      "PING",
+      "HEARTBEAT",
+      "LED_ON",
+      "LED_OFF",
+      "INFO"
+    ],
+    "gatewayOnlyCommandNote": "Defined in server/src/modules/devices/device-protocol.ts IDEMPOTENT_COMMANDS; not handled by esp32_ads1299_bringup.ino:1089-1312 or pc_bridge.h (firmware replies UNKNOWN_COMMAND if forwarded directly)."
+  },
+  "reconnectAndSessionReplaced": {
+    "sessionReplacedNotice": {
+      "type": "session_replaced",
+      "deviceCode": "<DEVICE_CODE>"
+    },
+    "wsCloseCode": 4001,
+    "wsCloseReason": "SESSION_REPLACED",
+    "requiredClientAction": "Immediately stop automatic reconnect loop upon receiving session_replaced or close code 4001 and record replacement event in reconnectHistory."
+  },
+  "qeegProvenance": {
+    "values": [
+      "PYTHON_QEEG",
+      "TS_DSP_FALLBACK",
+      "DEGRADED",
+      "ERROR"
+    ],
+    "engineSources": {
+      "PYTHON_QEEG": "python_qeeg_service",
+      "TS_DSP_FALLBACK": "ts_dsp_fallback",
+      "DEGRADED": "none",
+      "ERROR": "none"
+    },
+    "analyzeCsvEndpoint": "/api/qeeg/analyze-csv",
+    "csvRequestBounds": {
+      "maxCsvTextLength": 1800000,
+      "samplingRateHzRange": [50, 4000],
+      "defaultClinicalCategory": "HARDWARE_BCI"
+    },
+    "provenanceInvariant": "Fallback or error responses must keep degraded=true and must never be relabeled as PYTHON_QEEG."
+  }
+}

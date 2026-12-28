@@ -332,6 +332,7 @@ describe('Phase 1 P0 Security Regressions', () => {
       LEDGER_HMAC_SECRET: process.env.LEDGER_HMAC_SECRET,
       PAYMENT_WEBHOOK_SECRET: process.env.PAYMENT_WEBHOOK_SECRET,
       NODERED_INGEST_SECRET: process.env.NODERED_INGEST_SECRET,
+      QEEG_INTERNAL_TOKEN: process.env.QEEG_INTERNAL_TOKEN,
     };
 
     try {
@@ -341,6 +342,7 @@ describe('Phase 1 P0 Security Regressions', () => {
       process.env.LEDGER_HMAC_SECRET = 'prod-test-ledger-hmac-secret-32b!';
       process.env.PAYMENT_WEBHOOK_SECRET = 'prod-test-webhook-hmac-secret-32b!';
       process.env.NODERED_INGEST_SECRET = 'prod-test-nodered-ingest-secret-32b!';
+      process.env.QEEG_INTERNAL_TOKEN = 'test-prod-qeeg-internal-token-32b';
 
       const { isAllowedOrigin, csrfProtection } = await import('../src/middleware/csrf.js');
 

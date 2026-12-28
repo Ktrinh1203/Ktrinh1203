@@ -9,6 +9,7 @@ import type { DeviceAlert, HardwareDevice } from '@prisma/client';
 import request from 'supertest';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createApp } from '../src/app.js';
+import { env } from '../src/config/env.js';
 import { sha256 } from '../src/lib/crypto.js';
 import { prisma } from '../src/lib/prisma.js';
 import {
@@ -43,7 +44,7 @@ const REPO_ROOT = path.resolve(THIS_DIR, '../..');
 const NODERED_FLOWS_PATH = path.resolve(REPO_ROOT, 'node_red/flows.json');
 const NODERED_SETTINGS_PATH = path.resolve(REPO_ROOT, 'node_red/settings.js');
 
-const TEST_NODERED_SECRET = 'dep2c-synthetic-nodered-secret-01';
+const TEST_NODERED_SECRET = env.NODERED_INGEST_SECRET;
 const KEY_A = 'dep2c-synthetic-key-a-123456';
 const KEY_B = 'dep2c-synthetic-key-b-123456';
 

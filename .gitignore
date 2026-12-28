@@ -43,7 +43,12 @@ node_red/.sessions.json
 node_red/flows_cred.json
 node_red/lib/
 node_red/node_modules/
-tools/
+tools/*
+!tools/dep4c/
+tools/dep4c/*
+!tools/dep4c/hardware_simulator.mjs
+!tools/dep4c/eeg_replay.mjs
+!tools/dep4c/protocol_contract.json
 *.zip
 !hardware/**/*.zip
 

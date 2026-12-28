@@ -26,6 +26,7 @@ export default defineConfig({
       BCRYPT_ROUNDS: '4',
       CORS_ORIGINS: 'http://localhost:5173',
       UPLOAD_DIR: 'uploads-test',
+      QEEG_ALLOW_TS_FALLBACK: 'true',
     },
   },
 });
