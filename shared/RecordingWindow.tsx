@@ -29,7 +29,7 @@ function drawWindow(lines: string[], tick: number): Strip {
 export function RecordingWindow({ file, quality, marks, time }: {
   file: File; quality: boolean[]; marks: number[]; time: (s: number) => string;
 }) {
-  const [tick, setTick] = useState(marks.length ? marks[0] / 5 - 1 : 0);
+  const [tick, setTick] = useState(marks.length ? Math.ceil(marks[0] / 5) - 1 : 0);
   const [lines, setLines] = useState<string[]>();
   const [failed, setFailed] = useState(false);
   useEffect(() => {
@@ -51,7 +51,7 @@ export function RecordingWindow({ file, quality, marks, time }: {
         <button type="button" aria-label="Lùi 5 giây" disabled={tick === 0} onClick={() => setTick(tick - 1)}><ChevronLeft size={18} /></button>
         <select aria-label="Chọn đoạn sóng" value={tick} onChange={e => setTick(Number(e.target.value))}>
           {quality.map((ok, i) => <option key={i} value={i}>
-            {time(i * 5)} – {time(i * 5 + 5)}{marks.includes(i * 5 + 5) ? ' · AI' : ok ? '' : ' · Kém'}
+            {time(i * 5)} – {time(i * 5 + 5)}{marks.some(t => Math.ceil(t / 5) === i + 1) ? ' · AI' : ok ? '' : ' · Kém'}
           </option>)}
         </select>
         <button type="button" aria-label="Tiến 5 giây" disabled={tick === quality.length - 1} onClick={() => setTick(tick + 1)}><ChevronRight size={18} /></button>

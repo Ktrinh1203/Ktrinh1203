@@ -14,3 +14,8 @@ scipy==1.15.2
 scikit-learn==1.8.0
 joblib==1.4.2
 reportlab==4.3.1
+
+# Install the CPU PyTorch wheel first, as in the Dockerfile.
+torch==2.5.1
+xgboost-cpu==3.2.0; platform_system=="Linux" and platform_machine=="x86_64"
+xgboost==3.2.0; platform_system!="Linux" or platform_machine!="x86_64"

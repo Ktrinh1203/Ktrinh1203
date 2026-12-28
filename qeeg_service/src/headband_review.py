@@ -6,27 +6,48 @@ from pathlib import Path
 
 import numpy as np
 
-from .m63.student_v2_int8_engine import M63StudentV2Int8Engine
+import os
+import threading
+from .m63.causal_raw_streamer import StatefulCausalFrontend250to128
+from .m63.quality63 import ThreeStateHardwareGate
+from .m62b.bundle_id import MANIFEST_SHA256
 
-MODEL_ID = "M63.3-StudentV2-f0-6501+6502"
+MODEL_ID = "M62-B-full-f0"
 MAX_BYTES = 12 * 1024 * 1024
 FS = 250
-WEIGHTS = {
-    "student_v2_f0_s6501.npz": "5023a802abd9b50989910de9a6ca0860569c5c0f9456c4a9c48f7984a710af77",
-    "student_v2_f0_s6502.npz": "857c94f4998271d785e53884586429c5e679292eb0f2af2c33e6e0ff001f34d4",
-}
 LEADS = ("FP1", "FP2", "F7", "F8", "P7", "P8", "O1", "O2")
+_lock = threading.Lock()
+
+
+def bundle_dir():
+    if os.environ.get("M62B_BUNDLE"):
+        return Path(os.environ["M62B_BUNDLE"])
+    if os.name == "nt":
+        return Path(os.environ["LOCALAPPDATA"]) / "NeuroLink" / "M62B_private_v1"
+    return Path("/run/neurolink/m62b")
 
 
 @lru_cache(maxsize=1)
 def get_engine():
-    paths = []
-    for filename, digest in WEIGHTS.items():
-        path = Path(__file__).resolve().parents[1] / "models" / filename
-        if sha256(path.read_bytes()).hexdigest() != digest:
-            raise RuntimeError("WEIGHT_MISMATCH")
-        paths.append(path)
-    return M63StudentV2Int8Engine(paths)
+    root = bundle_dir()
+    if sha256((root / "manifest.json").read_bytes()).hexdigest() != MANIFEST_SHA256:
+        raise RuntimeError("M62B_MANIFEST_MISMATCH")
+    import torch
+    from .m62b.engine import Fold
+    torch.set_num_threads(1)
+    return Fold(root, 0)
+
+
+def quality_ticks(raw):
+    # Hardware QC only. No Student network, thresholds or dispatch logic.
+    frontend = StatefulCausalFrontend250to128(fs_in=FS, always_apply_clock_notch=False)
+    filtered, _ = frontend.push_chunk(raw)
+    gate = ThreeStateHardwareGate()
+    n = len(raw) // 1250
+    if len(filtered) < 640 * n:
+        raise RuntimeError("SHORT_QC")
+    return [bool(gate.inspect_signal(filtered[i*640:(i+1)*640],
+                  raw_250=raw[i*1250:(i+1)*1250])["quality_ok"]) for i in range(n)]
 
 
 class InvalidRecording(ValueError):
@@ -76,16 +97,26 @@ def parse_recording(data: bytes):
 
 def review(data: bytes):
     samples, names, clock = parse_recording(data)
-    pred = get_engine().evaluate_raw_waveform_cpu(samples, fs_in=FS, montage=names)
-    valid = pred["quality_ticks"]
-    marks = pred["sends"]
-    if not len(pred["z_glob"]) or not all(np.isfinite(pred[k]).all() for k in ("z_glob", "z_loc")):
-        raise RuntimeError("INCOMPLETE_INFERENCE")
+    raw = np.ascontiguousarray(samples[:, [names.index(name) for name in LEADS]])
+    with _lock:
+        engine = get_engine()
+        valid = quality_ticks(raw)
+        # All-bad data cannot be presented as a usable EEG review.
+        marks = []
+        if any(valid):
+            pred = engine.replay(raw)
+            marks = pred["rings"]
+            for i, code in enumerate(pred["native_codes"]):
+                if code != 1:
+                    valid[8*i:8*i+8] = [False]*8
+    if not any(valid):
+        marks = []
     return {
         "model": MODEL_ID,
         "sampleCount": len(samples),
         "clock": clock or "UNVERIFIED",
-        "quality": valid.tolist(),
+        "quality": valid,
         "reviewSeconds": marks,
-        "status": "REVIEW" if marks else "INCOMPLETE" if not valid.all() else "NO_MARK",
+        "status": "INCOMPLETE" if not any(valid) else
+                  "REVIEW" if marks else "INCOMPLETE" if not all(valid) else "NO_MARK",
     }

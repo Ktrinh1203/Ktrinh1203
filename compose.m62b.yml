@@ -1,0 +1,12 @@
+# Apply with docker compose -f docker-compose.yml -f compose.m62b.yml up --build
+services:
+  qeeg_service:
+    environment:
+      M62B_BUNDLE: /run/neurolink/m62b
+    volumes:
+      - type: bind
+        source: ${M62B_BUNDLE:?Set an absolute path to the private unzipped model}
+        target: /run/neurolink/m62b
+        read_only: true
+        bind:
+          create_host_path: false

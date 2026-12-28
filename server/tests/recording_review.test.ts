@@ -17,7 +17,7 @@ const route = '/review-recording';
 const upload = () => request(app).post(route).set('x-test-user', '1').set('x-csrf-token', 'test-csrf')
   .attach('recording', Buffer.from('test-samples'), 'private-filename.csv');
 const result = {
-  model: 'M63.3-StudentV2-f0-6501+6502', sampleCount: 30000, clock: 'SAMPLE',
+  model: 'M62-B-full-f0', sampleCount: 30000, clock: 'SAMPLE',
   quality: Array(24).fill(true), status: 'REVIEW', reviewSeconds: [120],
 };
 afterEach(() => { vi.unstubAllGlobals(); });
@@ -40,12 +40,30 @@ describe('EEG recording review', () => {
     expect(JSON.stringify(options.headers)).not.toContain('private-filename');
   });
 
+  it('preserves exact Local times, including marks in a poor quality interval', async () => {
+    const payload = { ...result, reviewSeconds: [6, 87], quality: result.quality.map((_, i) => i !== 1) };
+    vi.stubGlobal('fetch', async () => Response.json(payload));
+    expect((await upload().expect(200)).body).toEqual(payload);
+  });
+
   it('rejects invalid times, fallback models and inconsistent decisions', async () => {
-    for (const payload of [{ ...result, reviewSeconds: [125] }, { ...result, model: 'demo' },
-      { ...result, quality: Array(24).fill(false) }, { ...result, status: 'NO_MARK' }]) {
+    for (const payload of [{ ...result, reviewSeconds: [125] }, { ...result, model: 'demo' }, { ...result, reviewSeconds: [4, 63] }, { ...result, reviewSeconds: [3] },
+      { ...result, quality: Array(24).fill(false) },
+      { ...result, quality: Array(24).fill(false), status: 'INCOMPLETE' },
+      { ...result, status: 'NO_MARK' }]) {
       vi.stubGlobal('fetch', async () => Response.json(payload));
       await upload().expect(502);
     }
+  });
+
+  it('allows immediate retry once the private bundle is available', async () => {
+    const proxy = vi.fn()
+      .mockResolvedValueOnce(Response.json({ detail: 'REVIEW_UNAVAILABLE' }, { status: 503 }))
+      .mockResolvedValueOnce(Response.json(result));
+    vi.stubGlobal('fetch', proxy);
+    await upload().expect(503);
+    await upload().expect(200);
+    expect(proxy).toHaveBeenCalledTimes(2);
   });
 
   it('does not echo the original signal in upstream errors', async () => {

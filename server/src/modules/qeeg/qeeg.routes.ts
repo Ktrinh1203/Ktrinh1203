@@ -231,7 +231,10 @@ async function proxyJson<T>(
       };
     }
     if (!res.ok) {
-      pythonDownUntil = Date.now() + PYTHON_CIRCUIT_COOLDOWN_MS;
+      // An unavailable private M62-B bundle is local to the review endpoint.
+      if (path !== '/api/qeeg/review-recording' || res.status !== 503) {
+        pythonDownUntil = Date.now() + PYTHON_CIRCUIT_COOLDOWN_MS;
+      }
       return {
         ok: false,
         kind: 'UPSTREAM_ERROR',
@@ -609,16 +612,17 @@ const reviewUpload = multer({
 }).single('recording');
 
 const reviewResult = z.object({
-  model: z.literal('M63.3-StudentV2-f0-6501+6502'),
+  model: z.literal('M62-B-full-f0'),
   sampleCount: z.number().int().min(30000).max(150000),
   clock: z.enum(['SAMPLE', 'TIME_S', 'UNVERIFIED']),
   quality: z.array(z.boolean()).min(24).max(120),
-  reviewSeconds: z.array(z.number().int().min(10).multipleOf(5)).max(120),
+  reviewSeconds: z.array(z.number().int().min(4)).max(120),
   status: z.enum(['REVIEW', 'INCOMPLETE', 'NO_MARK']),
 }).refine(({ sampleCount, quality, status, reviewSeconds }) =>
   quality.length === Math.floor(sampleCount / 1250) &&
-  reviewSeconds.every((t, i) => quality[t / 5 - 1] && (!i || t - reviewSeconds[i - 1]! >= 60)) &&
-  status === (reviewSeconds.length ? 'REVIEW' : quality.every(Boolean) ? 'NO_MARK' : 'INCOMPLETE')
+  (quality.some(Boolean) || reviewSeconds.length === 0) &&
+  reviewSeconds.every((t, i) => t <= quality.length * 5 && (!i || t - reviewSeconds[i - 1]! >= 60)) &&
+  status === (!quality.some(Boolean) ? 'INCOMPLETE' : reviewSeconds.length ? 'REVIEW' : quality.every(Boolean) ? 'NO_MARK' : 'INCOMPLETE')
 );
 
 const reviewErrors = new Map([

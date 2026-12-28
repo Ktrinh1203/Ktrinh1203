@@ -1,6 +1,8 @@
 # NeuroLink — Project Overview
 
-[EEG 8 kênh · Hướng dẫn tải bản ghi, kiểm thử M63.3 và đánh giá giao diện](docs/EEG_REVIEW.md)
+[EEG 8 kênh · Tải và xem bản ghi](docs/EEG_REVIEW.md) · [Cấu hình M62-B đầy đủ trên server](docs/M62B_REVIEW.md)
+
+Web và app dùng chung API trên server để đọc CSV 8 kênh. Máy chủ cần gói trọng số riêng của M62-B. Khi thiếu gói, chức năng này trả lỗi 503 và các chức năng qEEG khác vẫn hoạt động.
 
 NeuroLink (`PBL4_Web`) is a full-stack healthcare and neuroscience platform combining a medical-oriented social network, a 5-step quantitative EEG (qEEG) workstation, a consent-governed EEG vault and neural training database, clinical consultation workflows, and an IoT hardware ingestion pipeline for TI ADS1299 / ESP32 acquisition devices.
 

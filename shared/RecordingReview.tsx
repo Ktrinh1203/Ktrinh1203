@@ -33,7 +33,7 @@ function Results({ result, file }: { result: Review; file: File }) {
       <h3>{title}</h3>
       <p>{good} / {total} giây đạt kiểm tra chất lượng · {reviewSeconds.length} mốc cần xem</p>
       <div className="rr-track" aria-hidden="true">
-        {quality.map((ok, i) => <span key={i} className={reviewSeconds.includes((i + 1) * 5)
+        {quality.map((ok, i) => <span key={i} className={reviewSeconds.some(t => Math.ceil(t / 5) === i + 1)
           ? 'rr-mark' : ok ? 'rr-valid' : 'rr-gap'} />)}
       </div>
       <div className="rr-scale"><span>00:00</span><span>{time(total)}</span></div>
@@ -43,6 +43,8 @@ function Results({ result, file }: { result: Review; file: File }) {
         <span><i className="rr-mark" />Cần xem lại</span>
       </div>
       {reviewSeconds.length > 0 && <p><strong>AI đánh dấu lúc </strong>{reviewSeconds.map(time).join(' · ')}. Đây là thời điểm chấm điểm, có thể sau lúc tín hiệu thay đổi.</p>}
+      {reviewSeconds.some(t => !quality[Math.ceil(t / 5) - 1]) &&
+        <p className="rr-note">Có mốc AI nằm trong đoạn tín hiệu kém. Cần kiểm tra lại sóng gốc.</p>}
       {good < total && <p className="rr-note">Có {total - good} giây tín hiệu kém. Hãy kiểm tra tiếp xúc điện cực và đo lại nếu cần.</p>}
       {tail > 0 && <p>Còn {tail.toLocaleString('vi-VN')} giây cuối chưa đủ một đoạn 5 giây để chấm.</p>}
       {result.clock === 'UNVERIFIED' && <p>CSV thiếu mốc thời gian và số mẫu nên chưa kiểm tra được mất mẫu.</p>}
@@ -96,6 +98,7 @@ export function RecordingReview({ api }: Props) {
     controller.signal.addEventListener('abort', () => clearTimeout(timer), { once: true });
     try {
       const response = await api<Review>('/qeeg/review-recording', { method: 'POST', body, signal: controller.signal });
+      if (response.model !== 'M62-B-full-f0') throw new Error('Máy chủ chưa dùng đúng M62-B. Hãy kiểm tra phiên bản.');
       if (!controller.signal.aborted) setResult(response);
     } catch (e) {
       if (!controller.signal.aborted) setError(e instanceof Error ? e.message : 'Chưa phân tích được tệp.');
@@ -107,9 +110,9 @@ export function RecordingReview({ api }: Props) {
 
   return (
     <section className="nl-review" aria-label="AI đọc EEG 8 kênh">
-      <header><Activity size={20} aria-hidden /> M63.3 Student V2 <small>Nghiên cứu</small></header>
+      <header><Activity size={20} aria-hidden /> M62-B <small>Nghiên cứu</small></header>
       <h2>Kiểm tra bản ghi EEG</h2>
-      <p>AI tìm những đoạn cần xem lại trong một lần đo liên tục. Kết quả chỉ hỗ trợ nghiên cứu.</p>
+      <p>Máy chủ dùng M62-B đầy đủ để tìm đoạn EEG cần xem lại. Cần kết nối mạng. Kết quả chỉ hỗ trợ nghiên cứu.</p>
       <div className="rr-picker">
         <input ref={input} type="file" hidden accept=".csv,text/csv" onChange={e => {
           choose(e.target.files?.[0]);

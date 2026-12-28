@@ -17,16 +17,16 @@ Mở **EEG → AI 8 kênh** trên web hoặc app. Trên web có thể đi thẳn
 
 - Web và mobile dùng `shared/RecordingReview.tsx`. Đường dẫn mới yêu cầu HTTPS ngoài localhost. App native cần đặt URL máy chủ HTTPS tại màn hình đăng nhập. Cấu hình HTTP mạng nội bộ cũ sẽ bị chặn trên đường dẫn này.
 - Express nhận `POST /api/qeeg/review-recording`, multipart một trường `recording`. Có kiểm tra phiên, CSRF, giới hạn lưu lượng, kích thước và số job. Express chỉ chuyển thân CSV tới FastAPI nội bộ với `X-Qeeg-Internal-Token`. Dịch vụ không trả điểm thay thế khi model lỗi. Cần đặt cùng `QEEG_INTERNAL_TOKEN` trên hai dịch vụ và `QEEG_SERVICE_URL` trỏ tới FastAPI.
-- M63.3 Student V2, fold 0, hai seed 6501 và 6502. Trọng số INT8 được giải nén sang FP32 khi khởi tạo CPU. Hai tệp NPZ trong `qeeg_service/models` được kiểm SHA-256 ở `src/headband_review.py`. M62-B đầy đủ còn phụ thuộc kết quả trung gian của pipeline nghiên cứu. Không gán chỉ số M62-B cho bản này.
-- Local xét theo bước 5 giây, Global chấm lần đầu ở 120 giây và sau đó mỗi 40 giây. Cờ chất lượng dùng theo từng bước 5 giây. Đoạn không đạt không phát mốc ở bước đó, nhưng có thể ảnh hưởng lịch sử Global. Giao diện báo riêng phần dư chưa đủ 5 giây. `REVIEW` có mốc cần xem, `INCOMPLETE` có đoạn kém chất lượng mà không có mốc, `NO_MARK` chưa có mốc trên các đoạn trọn vẹn. Không có trạng thái nào loại trừ bệnh.
+- FastAPI chạy [M62-B đầy đủ](M62B_REVIEW.md) trên CPU. Gói trọng số riêng phải có trên máy chủ. Không tự chuyển model khi thiếu tệp.
+- Local có thể đánh dấu theo giây. Global chấm sau 120 giây rồi mỗi 40 giây. Giao diện đặt mốc vào đoạn 5 giây tương ứng và báo nếu tín hiệu ở mốc đó kém.
 - Luồng qEEG cũ vẫn riêng biệt. Nút lưu lịch sử của bệnh nhân trên web và app dùng `/eeg-datasets` để lưu tóm tắt và ghi chú. Không đưa dự đoán vào `groundTruthLabel` trong thao tác này. Chức năng chuyên môn lưu mẫu vào kho nghiên cứu vẫn riêng. Không sửa dữ liệu lịch sử đã có.
 
 ## Kiểm tra trước khi đưa lên môi trường dùng thử
 
 - Build bằng `npm ci`, `npm run db:generate -w server`, `npm run build` và `npm run build:mobile`. Compose dùng các service `qeeg_service`, `server`, `client`. Cần build lại cả ba, phát hành bản app riêng và kiểm tra URL HTTPS.
 - Chạy `python -m pytest -q tests/test_headband_review.py tests/test_qeeg_service.py` tại `qeeg_service`, `npm test -w client` tại gốc và bài `server/tests/recording_review.test.ts` trong môi trường test. Chỉ dùng database kiểm thử biệt lập nếu chạy bộ test server mặc định vì script thiết lập lại dữ liệu.
-- Đã kiểm tra tại máy phát triển bằng tín hiệu giả lập, so với runner gốc ở 2, 5, 10 và 19 Hz trong 300 giây. Điểm Global, Local, cờ chất lượng và mốc đánh dấu trùng khớp. Kiểm tra giao diện riêng trong Chromium ở 360 và 1.100 px, giả lập phiên đăng nhập, gọi Express và FastAPI thật. Các bài này xác nhận tích hợp phần mềm.
-- Chưa thử trên APK, phần cứng thật, tài khoản thật với PostgreSQL hoặc máy chủ công khai. Trước pilot hãy kiểm thử phân quyền bằng hai tài khoản, thu hồi quyền bác sĩ, giới hạn tải đồng thời, mạng chập chờn và replay cùng file từ headband đã xác minh dây.
+- Đã thử thành phần giao diện với tín hiệu tổng hợp, phiên đăng nhập giả lập, Express và FastAPI thật trong Chromium ở 375, 768 và 1.440 px. Đã chạy lại 40 CSV headband qua API Python cục bộ với ánh xạ dây giả định.
+- Đã kiểm tra thêm trên bản web đã build với tài khoản thử đăng ký qua API, PostgreSQL biệt lập, Express và FastAPI. Đã nhận kết quả M62-B và hiển thị đủ 8 kênh cho CSV tổng hợp dài 300 giây. Chưa thử trên APK, truyền BLE trực tiếp hoặc máy chủ công khai. Trước pilot hãy kiểm thử phân quyền bằng hai tài khoản, thu hồi quyền bác sĩ, giới hạn tải đồng thời, mạng chập chờn và replay cùng file từ headband đã xác minh dây.
 
 ## Góp ý cho nhóm sản phẩm
 
