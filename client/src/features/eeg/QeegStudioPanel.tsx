@@ -1,3 +1,4 @@
+import { personalSummary } from '../../../../shared/personalSummary';
 import {
   memo,
   useCallback,
@@ -76,13 +77,12 @@ import {
   sanitizeClinicalDisplayText,
 } from './eegLabels';
 import {
-  PATIENT_SAMPLE_LABELS,
   PatientEegSummaryView,
 } from './PatientEegSummaryView';
 
 export interface QeegStudioPanelProps {
   isProfessional?: boolean;
-  onSavedToPlatform?: (dataset: EegDatasetRecord, sample: NeuralTrainingSampleItem) => void;
+  onSavedToPlatform?: (dataset: EegDatasetRecord, sample?: NeuralTrainingSampleItem) => void;
   onDatasetUpdated?: (dataset: EegDatasetRecord) => void;
   onSwitchTab?: (tab: 'personal' | 'databank' | 'neural-db') => void;
 }
@@ -2886,57 +2886,17 @@ export function QeegStudioPanel({
   );
 
   const ensureSavedForPatient = useCallback(
-    async (patientNote: string): Promise<{ datasetId: string; sampleId: string }> => {
-      if (!analysis) {
-        throw new Error('Chưa có kết quả đo sóng não để lưu.');
-      }
-      if (savedDatasetId && savedSampleId) {
-        return { datasetId: savedDatasetId, sampleId: savedSampleId };
-      }
-      if (!deidentifiedConfirmed) {
-        throw new Error(
-          'Vui lòng tích xác nhận bản ghi đã ẩn danh thông tin cá nhân ở mục "Gửi bác sĩ xem" trước khi lưu hoặc gửi.',
-        );
-      }
-      const friendlyTitle =
-        sourceMode === 'csv' && csvFilename
-          ? `Bản đo sóng não · ${csvFilename}`
-          : `Bản đo sóng não · ${PATIENT_SAMPLE_LABELS[analysis.caseId]?.label ?? 'Bản ghi cá nhân'}`;
-
-      const res = await qeegApi.saveToPlatform({
-        title: friendlyTitle.slice(0, 190),
-        clinicalCategory: analysis.clinicalCategory,
-        groundTruthLabel: analysis.classificationLabel,
-        split: 'TRAIN',
-        subjectCode: saveSubjectCode.trim() || `NL-${Date.now().toString().slice(-4)}`,
-        clinicalNote:
-          patientNote.trim() ||
-          'Bản đo sóng não cá nhân — người dùng lưu để theo dõi hoặc gửi bác sĩ xem.',
-        deidentifiedConfirmed,
-        engineSource: analysis.engineSource,
-        featureSchemaVersion: analysis.featureSchemaVersion,
-        analysis,
-      });
-
-      setSavedSampleId(res.sample.id);
+    async (patientNote: string) => {
+      if (!analysis) throw new Error('Chưa có kết quả để lưu.');
+      if (savedDatasetId) return { datasetId: savedDatasetId };
+      if (!deidentifiedConfirmed) throw new Error('Hãy xác nhận đã bỏ thông tin nhận diện ở mục gửi bác sĩ.');
+      const res = await eegDatasetsApi.create(personalSummary(analysis, sourceMode === 'csv', patientNote));
       setSavedDatasetId(res.dataset.id);
-      void queryClient.invalidateQueries({ queryKey: ['neural-db-stats'] });
-      void queryClient.invalidateQueries({ queryKey: ['neural-db-samples'] });
       void queryClient.invalidateQueries({ queryKey: ['eeg-datasets'] });
-      onSavedToPlatform?.(res.dataset, res.sample);
-      return { datasetId: res.dataset.id, sampleId: res.sample.id };
+      onSavedToPlatform?.(res.dataset);
+      return { datasetId: res.dataset.id };
     },
-    [
-      analysis,
-      savedDatasetId,
-      savedSampleId,
-      deidentifiedConfirmed,
-      sourceMode,
-      csvFilename,
-      saveSubjectCode,
-      queryClient,
-      onSavedToPlatform,
-    ],
+    [analysis, savedDatasetId, deidentifiedConfirmed, sourceMode, queryClient, onSavedToPlatform],
   );
 
   const handlePatientSaveSimple = useCallback(
@@ -2948,7 +2908,7 @@ export function QeegStudioPanel({
         await ensureSavedForPatient(patientNote);
         setSaveFeedback({
           tone: 'success',
-          text: 'Đã lưu bản đo sóng não vào Lịch sử của bạn (kèm đầy đủ dữ liệu gốc để bác sĩ đọc khi cần).',
+          text: 'Đã lưu tóm tắt và ghi chú vào lịch sử. Tệp sóng gốc vẫn ở máy bạn.',
         });
       } catch (err) {
         setSaveFeedback({ tone: 'error', text: errorMessage(err) });
@@ -2965,13 +2925,8 @@ export function QeegStudioPanel({
       setSendingToDoctorBusy(true);
       setSaveFeedback(null);
       try {
-        const { datasetId, sampleId } = await ensureSavedForPatient(patientNote);
-        const noteQuery = patientNote.trim()
-          ? `&note=${encodeURIComponent(patientNote.trim().slice(0, 500))}`
-          : '';
-        navigate(
-          `/consultations?sampleId=${encodeURIComponent(sampleId)}&datasetId=${encodeURIComponent(datasetId)}&category=${encodeURIComponent(analysis.clinicalCategory)}&ask=1${noteQuery}`,
-        );
+        const { datasetId } = await ensureSavedForPatient(patientNote);
+        navigate(`/consultations?ask=1&datasetId=${encodeURIComponent(datasetId)}`);
       } catch (err) {
         setSaveFeedback({ tone: 'error', text: errorMessage(err) });
       } finally {
@@ -2995,7 +2950,7 @@ export function QeegStudioPanel({
         onDatasetUpdated?.(granted.dataset);
         setSaveFeedback({
           tone: 'success',
-          text: `Đã cấp quyền cho bác sĩ @${clean} mở xem bản ghi sóng gốc của bạn.`,
+          text: `Đã cấp quyền cho bác sĩ @${clean} xem bản tóm tắt và ghi chú.`,
         });
       } catch (err) {
         setSaveFeedback({ tone: 'error', text: errorMessage(err) });

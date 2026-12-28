@@ -40,6 +40,13 @@ interface RequestOptions {
 const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
 
 export async function api<T>(path: string, options: RequestOptions = {}): Promise<T> {
+  const requestUrl = buildApiUrl(path, options.query);
+  if (path === '/qeeg/review-recording') {
+    const target = new URL(requestUrl, window.location.href);
+    if (target.protocol !== 'https:' && !['localhost', '127.0.0.1', '[::1]'].includes(target.hostname)) {
+      throw new ApiError(0, 'SECURE_URL_REQUIRED', 'Cần kết nối HTTPS tới máy chủ trước khi gửi EEG.');
+    }
+  }
   const method = options.method ?? 'GET';
   const headers: Record<string, string> = { Accept: 'application/json' };
   let body: BodyInit | undefined;
@@ -64,7 +71,7 @@ export async function api<T>(path: string, options: RequestOptions = {}): Promis
   let res: Response;
   let data: unknown = null;
   try {
-    res = await fetch(buildApiUrl(path, options.query), {
+    res = await fetch(requestUrl, {
       method,
       headers,
       body,

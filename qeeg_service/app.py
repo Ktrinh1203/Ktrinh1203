@@ -26,6 +26,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import joblib
 import numpy as np
 import pandas as pd
+from starlette.concurrency import run_in_threadpool
 from fastapi import Depends, FastAPI, File, Header, HTTPException, Query, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, JSONResponse, Response
@@ -50,6 +51,7 @@ if SRC_DIR not in sys.path:
     sys.path.insert(0, SRC_DIR)
 
 from src.domain_adapted_hierarchical_bundle import DomainAdaptedHierarchicalBundle  # noqa: E402
+from src.headband_review import MAX_BYTES, InvalidRecording, review
 from src.montage_normalizer import MontageNormalizer, STANDARD_19_CHANNELS  # noqa: E402
 
 try:
@@ -275,7 +277,9 @@ async def enforce_request_body_limit(request: Request, call_next: Any) -> Respon
             return JSONResponse(status_code=400, content={"detail": "INVALID_CONTENT_LENGTH"})
         if declared_bytes < 0:
             return JSONResponse(status_code=400, content={"detail": "INVALID_CONTENT_LENGTH"})
-        if request.url.path == "/api/upload":
+        if request.url.path == "/api/qeeg/review-recording":
+            max_bytes = MAX_BYTES
+        elif request.url.path == "/api/upload":
             max_bytes = int(os.environ.get("QEEG_MAX_UPLOAD_BYTES", str(5 * 1024 * 1024)))
         else:
             max_bytes = int(os.environ.get("QEEG_MAX_BODY_BYTES", str(2 * 1024 * 1024)))
@@ -2534,6 +2538,25 @@ def post_analyze_case(req: AnalyzeCaseRequest) -> Dict[str, Any]:
         "impedanceAvailable": False,
     }
     return result
+
+
+@app.post("/api/qeeg/review-recording", dependencies=[Depends(require_internal_token)])
+async def review_recording(request: Request) -> Response:
+    if request.headers.get("content-type", "").split(";")[0] != "text/csv":
+        raise HTTPException(status_code=415, detail="FORMAT")
+    body = bytearray()
+    async for chunk in request.stream():
+        if len(body) + len(chunk) > MAX_BYTES:
+            raise HTTPException(status_code=413, detail="SIZE")
+        body.extend(chunk)
+    try:
+        result = await run_in_threadpool(review, bytes(body))
+    except InvalidRecording as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
+    except Exception:
+        # Never expose file contents, local paths or a fallback score.
+        raise HTTPException(status_code=503, detail="REVIEW_UNAVAILABLE") from None
+    return JSONResponse(result, headers={"Cache-Control": "no-store"})
 
 
 @app.post("/api/qeeg/analyze-csv", dependencies=[Depends(require_internal_token)])

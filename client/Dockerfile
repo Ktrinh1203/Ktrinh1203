@@ -9,6 +9,7 @@ COPY client/package.json ./client/package.json
 RUN npm ci --no-audit --no-fund
 
 COPY client/ ./client/
+COPY shared/ ./shared/
 
 ARG VITE_BASE_PATH=/
 ARG VITE_API_BASE_URL=/api

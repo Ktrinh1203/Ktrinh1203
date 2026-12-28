@@ -29,6 +29,8 @@ export interface PatientEegMobileViewProps {
   isDemonstrationData: boolean;
   aiSuppressedByQuality: boolean;
   qualityScore: number;
+  deidentifiedConfirmed: boolean;
+  onConfirm: (value: boolean) => void;
   savedDatasetId: string | null;
   savingBusy: boolean;
   sendingToDoctorBusy: boolean;
@@ -328,7 +330,7 @@ function buildMobilePatientSummary(
       headline: 'Ghi nhận nhịp sóng khác thường — Nên gửi bác sĩ kiểm tra',
       summary:
         'Hệ thống phát hiện một số đoạn sóng thay đổi khác nhịp nghỉ thông thường. Thiết bị cá nhân không tự chẩn đoán — bác sĩ cần xem bản ghi gốc.',
-      recommendation: 'Bấm "Gửi hỏi Bác sĩ ngay" để đính kèm trọn bộ dữ liệu gốc cho bác sĩ.',
+      recommendation: 'Bạn có thể gửi bản tóm tắt và trao đổi với bác sĩ về tệp gốc.',
       urgentWarning: undefined,
       clarity,
       alertness,
@@ -360,7 +362,7 @@ function buildMobilePatientSummary(
     headline: 'Hai bên não hoạt động chênh lệch — Nên gửi bác sĩ xem sớm',
     summary:
       'Hệ thống nhận thấy hoạt động giữa bên trái và bên phải não chênh lệch rõ. Thiết bị cá nhân không dùng để chẩn đoán — bác sĩ cần xem bản ghi gốc.',
-    recommendation: 'Bấm "Gửi hỏi Bác sĩ ngay" để gửi trọn bộ dữ liệu gốc và chỉ số cho bác sĩ.',
+    recommendation: 'Bạn có thể gửi bản tóm tắt và trao đổi với bác sĩ về tệp gốc.',
     urgentWarning:
       'Nếu đang có dấu hiệu đột ngột như yếu một bên người, nói khó, nhìn mờ hoặc đau đầu dữ dội, hãy liên hệ cấp cứu y tế ngay.',
     clarity,
@@ -380,6 +382,8 @@ export function PatientEegMobileView({
   isDemonstrationData,
   aiSuppressedByQuality,
   qualityScore,
+  deidentifiedConfirmed,
+  onConfirm,
   savedDatasetId,
   savingBusy,
   sendingToDoctorBusy,
@@ -700,14 +704,20 @@ export function PatientEegMobileView({
             <div className="space-y-1">
               <span className="inline-flex items-center gap-1 rounded-full border border-[#BBF7D0] bg-[#ECFDF3] px-2.5 py-0.5 text-[10.5px] font-semibold text-[#15803D]">
                 <ShieldCheck className="size-3" aria-hidden />
-                <span>Tự động đính kèm dữ liệu chuyên sâu cho bác sĩ</span>
+                <span>Chia sẻ bản tóm tắt và ghi chú</span>
               </span>
               <h3 className="text-sm font-bold text-[#111827]">Gửi bản ghi này cho Bác sĩ xem</h3>
               <p className="text-xs text-[#5B6860] leading-relaxed">
-                Bạn không cần hiểu thông số kỹ thuật — hệ thống tự gửi kèm toàn bộ sóng não gốc và chỉ số chuyên khoa để bác sĩ đọc trực tiếp.
+                Bác sĩ nhận bản tóm tắt và ghi chú khi bạn chia sẻ. Tệp sóng gốc vẫn ở máy bạn.
               </p>
             </div>
 
+            {!savedDatasetId && (
+              <label className="flex items-start gap-2 text-xs text-[#262624]">
+                <input type="checkbox" checked={deidentifiedConfirmed} onChange={e => onConfirm(e.target.checked)} className="size-5 shrink-0" />
+                Tôi đã bỏ thông tin nhận diện cá nhân trước khi lưu hoặc gửi tóm tắt.
+              </label>
+            )}
             <input
               type="text"
               value={patientNote}

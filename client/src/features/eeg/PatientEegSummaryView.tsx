@@ -389,7 +389,7 @@ export function buildPatientEegSummary(
       summary:
         'Hệ thống phát hiện một số đoạn sóng thay đổi khác nhịp nghỉ bình thường. Thiết bị đo cá nhân không thể tự chẩn đoán bệnh — bác sĩ chuyên khoa cần xem trực tiếp bản ghi gốc.',
       recommendation:
-        'Bấm "Gửi hỏi Bác sĩ ngay" bên dưới để tự động đính kèm toàn bộ dữ liệu gốc cho bác sĩ chuyên khoa đọc.',
+        'Bạn có thể gửi bản tóm tắt và trao đổi với bác sĩ về tệp gốc.',
       clarity,
       alertness,
       balance,
@@ -422,7 +422,7 @@ export function buildPatientEegSummary(
     summary:
       'Hệ thống nhận thấy hoạt động giữa bên trái và bên phải não chênh lệch rõ trong bản đo này. Thiết bị cá nhân không dùng để chẩn đoán — bác sĩ cần xem dữ liệu gốc kết hợp với tình trạng sức khỏe của bạn.',
     recommendation:
-      'Bấm "Gửi hỏi Bác sĩ ngay" để chuyển trọn bộ dữ liệu sóng gốc và chỉ số chi tiết cho bác sĩ chuyên khoa.',
+      'Bạn có thể gửi bản tóm tắt và trao đổi với bác sĩ về tệp gốc.',
     urgentWarning:
       'Nếu đang có dấu hiệu đột ngột như yếu một bên người, nói khó, nhìn mờ hoặc đau đầu dữ dội, hãy liên hệ cấp cứu y tế ngay.',
     clarity,
@@ -980,17 +980,13 @@ export function PatientEegSummaryView({
               <div className="space-y-1.5">
                 <div className="inline-flex items-center gap-1.5 rounded-full bg-[#ECFDF3] border border-[#BBF7D0] px-2.5 py-0.5 text-[11px] font-semibold text-[#15803D]">
                   <ShieldCheck className="size-3.5" aria-hidden />
-                  <span>Tự động đính kèm dữ liệu chuyên sâu cho bác sĩ</span>
+                  <span>Chia sẻ bản tóm tắt và ghi chú</span>
                 </div>
                 <h3 className="text-sm sm:text-base font-bold text-[#141413]">
                   Gửi bản ghi này cho Bác sĩ xem
                 </h3>
                 <p className="text-xs text-[#575652] leading-relaxed">
-                  Bạn không cần hiểu các chỉ số kỹ thuật. Khi bạn gửi đi, NeuroLink sẽ tự động gửi kèm{' '}
-                  <strong className="text-[#141413]">
-                    toàn bộ sóng não gốc và các thông số chuyên khoa
-                  </strong>{' '}
-                  để bác sĩ mở đọc trực tiếp trên màn hình y khoa.
+                  Bác sĩ nhận bản tóm tắt và ghi chú khi bạn chia sẻ. Tệp sóng gốc vẫn ở máy bạn.
                 </p>
               </div>
 
@@ -1093,7 +1089,7 @@ export function PatientEegSummaryView({
               {showDirectShare && (
                 <div className="rounded-xl border border-[#DCE6DF] bg-white p-3.5 space-y-2.5 text-xs">
                   <div className="font-semibold text-[#141413]">
-                    Chọn bác sĩ được phép mở xem bản ghi gốc này
+                    Chọn bác sĩ được phép xem bản tóm tắt này
                   </div>
                   <div className="space-y-1.5">
                     {RECOMMENDED_DOCTORS.map((doc) => {
@@ -1162,7 +1158,7 @@ export function PatientEegSummaryView({
                     Xem hình ảnh sóng não trực quan (không bắt buộc)
                   </div>
                   <div className="text-[11px] text-[#6E6D68]">
-                    Chỉ để tham khảo trực quan — bác sĩ sẽ xem phiên bản chi tiết đầy đủ khi bạn gửi bản ghi
+                    Sóng xem trước trên máy bạn
                   </div>
                 </div>
               </div>
@@ -1180,7 +1176,7 @@ export function PatientEegSummaryView({
                 hideInternalHeader={true}
                 channelQuality={channelQuality}
                 title="Hình ảnh sóng não tham khảo"
-                subtitle="Dữ liệu đầy đủ được giữ nguyên vẹn khi gửi cho bác sĩ"
+                subtitle="Khi chia sẻ, bác sĩ nhận bản tóm tắt và ghi chú"
               />
             </div>
           </details>

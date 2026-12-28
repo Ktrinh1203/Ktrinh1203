@@ -81,6 +81,13 @@ function buildUrl(path: string, query?: RequestOptions['query']) {
 }
 
 export async function api<T>(path: string, options: RequestOptions = {}): Promise<T> {
+  const requestUrl = buildUrl(path, options.query);
+  if (path === '/qeeg/review-recording') {
+    const target = new URL(requestUrl, window.location.href);
+    if (target.protocol !== 'https:' && !['localhost', '127.0.0.1', '[::1]'].includes(target.hostname)) {
+      throw new ApiError(0, 'SECURE_URL_REQUIRED', 'Cần kết nối HTTPS tới máy chủ trước khi gửi EEG.');
+    }
+  }
   const method = options.method ?? 'GET';
   const headers: Record<string, string> = { Accept: 'application/json' };
   let body: BodyInit | undefined;
@@ -93,7 +100,7 @@ export async function api<T>(path: string, options: RequestOptions = {}): Promis
   }
   if (method !== 'GET' && csrfToken) headers['X-CSRF-Token'] = csrfToken;
 
-  const timeoutMs = path === '/auth/me' ? 4000 : 15000;
+  const timeoutMs = path === '/auth/me' ? 4000 : path === '/qeeg/review-recording' ? 30000 : 15000;
   const controller = new AbortController();
   const onExternalAbort = () => controller.abort();
   options.signal?.addEventListener('abort', onExternalAbort, { once: true });
@@ -101,7 +108,7 @@ export async function api<T>(path: string, options: RequestOptions = {}): Promis
 
   let res: Response;
   try {
-    res = await fetch(buildUrl(path, options.query), {
+    res = await fetch(requestUrl, {
       method,
       headers,
       body,

@@ -376,7 +376,7 @@ export function ConsultPage() {
           {!isProfessional && (sampleId || datasetId) && (
             <div className="flex items-center gap-1.5 rounded-xl border border-[#BBF7D0] bg-[#ECFDF3] px-3 py-2 text-[11.5px] font-medium text-[#15803D]">
               <CheckCircle2 className="size-3.5 shrink-0" aria-hidden />
-              <span>Đã tự động đính kèm dữ liệu sóng não gốc cho bác sĩ đọc trực tiếp.</span>
+              <span>Đã chọn hồ sơ EEG để đính kèm khi gửi câu hỏi.</span>
             </div>
           )}
 

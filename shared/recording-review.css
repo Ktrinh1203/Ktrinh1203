@@ -1,0 +1,45 @@
+.nl-review {
+  box-sizing:border-box; width:100%; max-width:760px; margin:16px auto; background:#fff;
+  border:1px solid #dedfd8; border-radius:18px; padding:clamp(16px,4vw,32px);
+  color:#1d302a; font:inherit; font-size:15px; line-height:1.55; overflow-wrap:anywhere;
+}
+.nl-review header,.nl-review a,.nl-review button,.rr-key,.rr-key span,.rr-picker,.rr-scale {
+  display:flex; gap:8px; align-items:center;
+}
+.nl-review header,.nl-review a,.nl-review summary {color:#096345;font-weight:650;font-size:14px}
+.nl-review small {font-size:12px; border-radius:30px; background:#e5f5ed; padding:3px 10px}
+.nl-review h2,.nl-review h3 {margin:18px 0 4px;font-weight:700;line-height:1.25;font-size:clamp(21px,4vw,27px)}
+.nl-review h3 {font-size:21px}
+.nl-review p {margin:6px 0;color:#485953}
+.nl-review button,.nl-review summary {cursor:pointer; min-height:44px}
+.nl-review summary {padding:10px 0}
+.nl-review button {justify-content:center;padding:10px 14px;border:1px solid #b4cec3;border-radius:10px;color:#075e42;background:white;font-weight:650}
+.nl-review button:hover {background:#eef9f2}
+.nl-review button:focus-visible,.nl-review summary:focus-visible {outline:3px solid #3c89cb;outline-offset:2px}
+.nl-review .rr-submit {background:#09704c;color:white;border:none;width:100%}
+.nl-review .rr-submit:disabled {background:#dce6df;color:#45594e;cursor:default}
+.rr-picker {margin:20px 0 4px;padding:16px;flex-wrap:wrap;gap:14px;background:#f4f9f6;border:1px dashed #8bb39d;border-radius:14px;font-size:14px;color:#475d53}
+.rr-picker strong {flex:1;min-width:70px}
+.nl-review label {display:flex;align-items:flex-start;gap:10px;margin:10px 0 18px;font-size:14px;cursor:pointer}
+.nl-review input[type=checkbox] {width:20px;height:20px;flex-shrink:0;accent-color:#09704c}
+.nl-review footer,.rr-scale,.rr-key {color:#586961;font-size:13px}
+.nl-review footer,.rr-results {border-top:1px solid #e1e7e4;margin-top:18px;padding-top:14px}
+.rr-results h3 {margin-top:0}
+.rr-track {display:flex;gap:1px;border-radius:5px;overflow:hidden;margin:18px 0 4px}
+.rr-track span {height:24px;flex:1}
+.rr-valid {background:#26866a}
+.rr-gap {background:repeating-linear-gradient(135deg,#dbe2e7 0 3px,#89979d 3px 5px)}
+.rr-mark {background:#cc6200}
+.rr-scale {justify-content:space-between;font-variant-numeric:tabular-nums}
+.rr-key {flex-wrap:wrap;gap:6px 16px;margin:8px 0 16px}
+.rr-key i {width:12px;height:12px;border-radius:3px}
+.nl-review .rr-error,.nl-review .rr-note {color:#85390d;background:#fff5e7;border-radius:8px;padding:12px;margin-top:12px}
+.nl-review a {margin-top:14px;text-decoration:underline;width:fit-content}
+@media(max-width:480px){.rr-picker {padding:10px;gap:8px}.nl-review button {padding:9px}.nl-review header {flex-wrap:wrap}}
+.rr-controls,.rr-chart {display:flex;gap:8px;align-items:center;margin:8px 0}
+.rr-controls select {flex:1;min-width:0;border:1px solid #b4cec3;padding:0 5px;height:44px;border-radius:10px;background:white;color:#1d302a;font-size:14px}
+.rr-controls button:disabled {opacity:.4;cursor:default}
+.rr-chart div {flex:0 0 30px;white-space:nowrap}
+.rr-chart svg {flex:1;width:0;height:288px;min-width:0}
+.rr-chart span {display:block;height:36px;line-height:36px;font-size:12px;font-weight:600}
+.rr-window p {font-size:13px}

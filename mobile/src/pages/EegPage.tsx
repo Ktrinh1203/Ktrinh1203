@@ -1,3 +1,4 @@
+import { personalSummary } from '../../../shared/personalSummary';
 import {
   useCallback,
   useEffect,
@@ -39,7 +40,8 @@ import {
   X,
 } from 'lucide-react';
 import { devicesApi, eegDatasetsApi, qeegApi } from '../api/endpoints';
-import { errorMessage } from '../api/client';
+import { RecordingReview } from '../../../shared/RecordingReview';
+import { api, errorMessage } from '../api/client';
 import type {
   ClinicalCategory,
   DatasetSplit,
@@ -56,13 +58,12 @@ import { useMode } from '../context/ModeContext';
 import { CompactWaveform } from '../components/CompactWaveform';
 import { BleFieldSyncCard } from '../components/BleFieldSyncCard';
 import {
-  PATIENT_MOBILE_SAMPLE_LABELS,
   PatientEegMobileView,
 } from '../components/PatientEegMobileView';
 import { BottomSheet, EmptyView, PillTabs, Spinner, cn } from '../components/ui';
 import { useBleFieldSync } from '../hooks/useBleFieldSync';
 
-type EegSubTab = 'analyze' | 'device' | 'saved';
+type EegSubTab = 'review' | 'analyze' | 'device' | 'saved';
 type ClinicalSectionTab = 'overview' | 'waveform' | 'qeeg' | 'ai' | 'review';
 type ChannelQualityStatus = 'GOOD' | 'NOISY' | 'DROPOUT' | 'SATURATED' | 'UNAVAILABLE';
 type MetricDetailKey = 'dar' | 'bsi' | 'alphaPeak' | 'psd' | 'tar' | 'wpli' | 'pri';
@@ -2534,9 +2535,8 @@ export function EegPage() {
   const [saveLabel, setSaveLabel] = useState<NeuralLabel>('CONTROL');
   const [saveSplit, setSaveSplit] = useState<DatasetSplit>('TRAIN');
   const [saveNote, setSaveNote] = useState('');
-  const [deidentifiedConfirmed, setDeidentifiedConfirmed] = useState(true);
+  const [deidentifiedConfirmed, setDeidentifiedConfirmed] = useState(false);
   const [savedDatasetId, setSavedDatasetId] = useState<string | null>(null);
-  const [savedSampleId, setSavedSampleId] = useState<string | null>(null);
   const [saveFeedback, setSaveFeedback] = useState<{ kind: 'ok' | 'err'; text: string } | null>(
     null,
   );
@@ -2606,7 +2606,6 @@ export function EegPage() {
       setErr(null);
       setSelectedInterval(null);
       setSavedDatasetId(null);
-      setSavedSampleId(null);
       setSharedDoctorUsernames([]);
       setSaveFeedback(null);
       setReviewFeedback(null);
@@ -2627,7 +2626,7 @@ export function EegPage() {
       setSaveCategory(res.clinicalCategory);
       setSaveLabel(res.classificationLabel);
       setSaveNote('');
-      setDeidentifiedConfirmed(true);
+      setDeidentifiedConfirmed(false);
     },
     [loadPersistedReview],
   );
@@ -2686,7 +2685,11 @@ export function EegPage() {
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
-    const text = (await file.text()).slice(0, 350_000);
+    const text = await file.text();
+    if (text.length > 350_000) {
+      setErr('CSV vượt 350.000 ký tự. Chưa phân tích tệp mới. Với EEG 8 kênh, hãy chọn AI 8 kênh.');
+      return;
+    }
     await runCsvAnalysis(file.name, text);
   };
 
@@ -3071,36 +3074,14 @@ export function EegPage() {
     }
   };
 
-  const ensureSavedForPatient = async (
-    patientNote: string,
-  ): Promise<{ datasetId: string; sampleId: string }> => {
-    if (!analysis) {
-      throw new Error('Chưa có kết quả đo sóng não để lưu.');
-    }
-    if (savedDatasetId && savedSampleId) {
-      return { datasetId: savedDatasetId, sampleId: savedSampleId };
-    }
-    const friendlyTitle =
-      analysisSource === 'csv' && csvFileName
-        ? `Bản đo sóng não · ${csvFileName}`
-        : `Bản đo sóng não · ${PATIENT_MOBILE_SAMPLE_LABELS[analysis.caseId]?.label ?? 'Bản ghi cá nhân'}`;
-
-    const res = await qeegApi.saveToPlatform({
-      title: friendlyTitle.slice(0, 190),
-      clinicalCategory: analysis.clinicalCategory,
-      groundTruthLabel: analysis.classificationLabel,
-      split: 'TRAIN',
-      subjectCode: saveSubjectCode.trim() || `NL-${Date.now().toString().slice(-4)}`,
-      clinicalNote:
-        patientNote.trim() ||
-        'Bản đo sóng não cá nhân — người dùng lưu để theo dõi hoặc gửi bác sĩ xem.',
-      deidentifiedConfirmed: true,
-      analysis,
-    });
+  const ensureSavedForPatient = async (patientNote: string) => {
+    if (!analysis) throw new Error('Chưa có kết quả để lưu.');
+    if (savedDatasetId) return { datasetId: savedDatasetId };
+    if (!deidentifiedConfirmed) throw new Error('Hãy xác nhận đã bỏ thông tin nhận diện ở mục gửi bác sĩ.');
+    const res = await eegDatasetsApi.create(personalSummary(analysis, analysisSource === 'csv', patientNote));
     setSavedDatasetId(res.dataset.id);
-    setSavedSampleId(res.sample.id);
     void queryClient.invalidateQueries({ queryKey: ['eeg-datasets'] });
-    return { datasetId: res.dataset.id, sampleId: res.sample.id };
+    return { datasetId: res.dataset.id };
   };
 
   const handlePatientSaveSimple = async (patientNote: string) => {
@@ -3111,7 +3092,7 @@ export function EegPage() {
       await ensureSavedForPatient(patientNote);
       setSaveFeedback({
         kind: 'ok',
-        text: 'Đã lưu bản đo vào Lịch sử của bạn (kèm đầy đủ dữ liệu gốc cho bác sĩ).',
+        text: 'Đã lưu tóm tắt và ghi chú vào lịch sử. Tệp sóng gốc vẫn ở máy bạn.',
       });
     } catch (e) {
       setSaveFeedback({ kind: 'err', text: errorMessage(e) });
@@ -3125,13 +3106,8 @@ export function EegPage() {
     setSendingToDoctorBusy(true);
     setSaveFeedback(null);
     try {
-      const { datasetId, sampleId } = await ensureSavedForPatient(patientNote);
-      const noteQuery = patientNote.trim()
-        ? `&note=${encodeURIComponent(patientNote.trim().slice(0, 500))}`
-        : '';
-      navigate(
-        `/consult?ask=1&sampleId=${encodeURIComponent(sampleId)}&datasetId=${encodeURIComponent(datasetId)}&category=${encodeURIComponent(analysis.clinicalCategory)}${noteQuery}`,
-      );
+      const { datasetId } = await ensureSavedForPatient(patientNote);
+      navigate(`/consult?ask=1&datasetId=${encodeURIComponent(datasetId)}`);
     } catch (e) {
       setSaveFeedback({ kind: 'err', text: errorMessage(e) });
     } finally {
@@ -3152,7 +3128,7 @@ export function EegPage() {
       void queryClient.invalidateQueries({ queryKey: ['eeg-datasets'] });
       setSaveFeedback({
         kind: 'ok',
-        text: `Đã cấp quyền cho bác sĩ @${clean} xem bản ghi sóng gốc của bạn.`,
+        text: `Đã cấp quyền cho bác sĩ @${clean} xem bản tóm tắt và ghi chú.`,
       });
     } catch (e) {
       setSaveFeedback({ kind: 'err', text: errorMessage(e) });
@@ -3170,11 +3146,13 @@ export function EegPage() {
             isProfessional
               ? [
                   { id: 'analyze', label: 'Phân tích' },
+                  { id: 'review', label: 'AI 8 kênh' },
                   { id: 'device', label: 'Thiết bị' },
                   { id: 'saved', label: 'Đã lưu' },
                 ]
               : [
                   { id: 'analyze', label: 'Kiểm tra' },
+                  { id: 'review', label: 'AI 8 kênh' },
                   { id: 'device', label: 'Thiết bị' },
                   { id: 'saved', label: 'Lịch sử' },
                 ]
@@ -3188,6 +3166,7 @@ export function EegPage() {
       {/* =================================================================== */}
       {/* SUB-TAB 1: Abstracted Patient View (General) / 5-Tab Clinical (Pro) */}
       {/* =================================================================== */}
+      {subTab === 'review' && <RecordingReview api={api} />}
       {subTab === 'analyze' && (
         <div className="space-y-2.5">
           <input
@@ -3213,6 +3192,8 @@ export function EegPage() {
                 analysis?.biomarkers.signalQualityScore ??
                 0.92
               }
+              deidentifiedConfirmed={deidentifiedConfirmed}
+              onConfirm={setDeidentifiedConfirmed}
               savedDatasetId={savedDatasetId}
               savingBusy={patientSavingBusy}
               sendingToDoctorBusy={sendingToDoctorBusy}

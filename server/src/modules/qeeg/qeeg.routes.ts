@@ -1,3 +1,4 @@
+import multer from 'multer';
 import { Router, type NextFunction, type Request, type Response } from 'express';
 import { z } from 'zod';
 import { env } from '../../config/env.js';
@@ -599,6 +600,54 @@ qeegRouter.post('/analyze-case', requireQeegAuthOrIngest, qeegComputeLimiter, as
   });
 
   res.status(outcome.status).json(outcome.body);
+});
+
+// Keep named headband recordings separate from the six-channel DSP and demo flows.
+const reviewUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 12 * 1024 * 1024, files: 1, fields: 0, parts: 2 },
+}).single('recording');
+
+const reviewResult = z.object({
+  model: z.literal('M63.3-StudentV2-f0-6501+6502'),
+  sampleCount: z.number().int().min(30000).max(150000),
+  clock: z.enum(['SAMPLE', 'TIME_S', 'UNVERIFIED']),
+  quality: z.array(z.boolean()).min(24).max(120),
+  reviewSeconds: z.array(z.number().int().min(10).multipleOf(5)).max(120),
+  status: z.enum(['REVIEW', 'INCOMPLETE', 'NO_MARK']),
+}).refine(({ sampleCount, quality, status, reviewSeconds }) =>
+  quality.length === Math.floor(sampleCount / 1250) &&
+  reviewSeconds.every((t, i) => quality[t / 5 - 1] && (!i || t - reviewSeconds[i - 1]! >= 60)) &&
+  status === (reviewSeconds.length ? 'REVIEW' : quality.every(Boolean) ? 'NO_MARK' : 'INCOMPLETE')
+);
+
+const reviewErrors = new Map([
+  ['CHANNELS', 'Cần đủ 8 cột điện cực đúng tên. Không tự đổi CH1–CH8 nếu chưa xác minh dây.'],
+  ['DURATION', 'Chọn bản ghi dài từ 2 đến 10 phút ở 250 Hz.'],
+  ['TIMING', 'Mốc thời gian hoặc số mẫu bị gián đoạn. Hãy kiểm tra lại bản gốc.'],
+  ['FORMAT', 'Kiểm tra CSV UTF-8, dấu phẩy giữa các cột, dấu chấm thập phân và các ô trống.'],
+]);
+
+qeegRouter.post('/review-recording', requireAuth, qeegComputeLimiter, reviewUpload, async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  const data = req.file?.buffer;
+  if (!data?.length) throw badRequest('Vui lòng chọn một bản ghi CSV.');
+  const py = await runWithQeegSemaphore(() => proxyJson<unknown>('/api/qeeg/review-recording', {
+    method: 'POST',
+    headers: { 'Content-Type': 'text/csv' },
+    body: new Uint8Array(data),
+  }));
+  if (!py.ok) {
+    if (py.kind === 'CLIENT_ERROR' && py.status === 422) {
+      const detail = z.object({ detail: z.string() }).safeParse(py.data);
+      const message = detail.success ? reviewErrors.get(detail.data.detail) : undefined;
+      throw new AppError(422, 'INVALID_RECORDING', message ?? 'Không đọc được bản ghi này.');
+    }
+    throw new AppError(503, 'REVIEW_UNAVAILABLE', 'Máy chủ AI chưa sẵn sàng. Hãy thử lại sau.');
+  }
+  const result = reviewResult.safeParse(py.data);
+  if (!result.success) throw new AppError(502, 'INVALID_REVIEW', 'Kết quả AI chưa đầy đủ. Hãy thử lại.');
+  res.json(result.data);
 });
 
 qeegRouter.post('/analyze-csv', requireQeegAuthOrIngest, qeegComputeLimiter, async (req, res) => {

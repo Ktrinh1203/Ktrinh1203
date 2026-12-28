@@ -1,8 +1,6 @@
-import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import { Link, useSearchParams } from 'react-router';
 import {
-  Activity,
-  ChevronDown,
   Download,
   Plus,
   ShieldCheck,
@@ -11,20 +9,20 @@ import {
   X,
 } from 'lucide-react';
 import { eegDatasetsApi } from '../api/endpoints';
-import { ApiError } from '../api/client';
+import { RecordingReview } from '../../../shared/RecordingReview';
+import { api, ApiError } from '../api/client';
 import type { EegDatasetRecord } from '../api/types';
 import { Alert, Button, Card, Input, cn } from '../components/ui';
 import { ErrorBoundary } from '../components/ui/ErrorBoundary';
 import { useMode } from '../context/ModeContext';
 import { useAuth } from '../features/auth/AuthContext';
-import { BrainWaveformViewer } from '../features/eeg/BrainWaveformViewer';
 import { DataBankMarketplacePanel } from '../features/eeg/DataBankMarketplacePanel';
 import { HardwareDevicePanel } from '../features/eeg/HardwareDevicePanel';
 import { NeuralDatabasePanel } from '../features/eeg/NeuralDatabasePanel';
 import { QeegStudioPanel } from '../features/eeg/QeegStudioPanel';
 import { formatEegAccessAction, triggerCsvDownload } from '../features/eeg/eegLabels';
 
-type HubTab = 'qeeg' | 'personal' | 'device' | 'databank' | 'neural-db';
+type HubTab = 'review' | 'qeeg' | 'personal' | 'device' | 'databank' | 'neural-db';
 
 // Deduplicates concurrent dataset list fetches (e.g. React <StrictMode> double-effect)
 const inFlightDatasetLoaders = new Map<string, Promise<{ datasets: EegDatasetRecord[] }>>();
@@ -44,185 +42,9 @@ function fetchDatasetsDeduplicated(userId: string, isWorkspaceView: boolean) {
   return promise;
 }
 
-const FALLBACK_RECORDINGS: EegDatasetRecord[] = [
-  {
-    id: 'rec-01',
-    ownerId: 'seed-owner-hoa',
-    ownerUsername: 'hoa_health',
-    patientCode: 'BN-****84 (Ẩn danh)',
-    title: 'Thử nghiệm vận động tay phải',
-    date: '04/11/2026 09:15',
-    duration: '18 phút 42 giây',
-    samplingRate: '250 Hz',
-    channelsCount: 8,
-    montage: '10-20 (F3, F4, C3, C4, Cz, Fz, Pz, Oz)',
-    filter: '0.5 - 70 Hz · Notch 50 Hz',
-    status: 'ANALYZED',
-    clinicalNote: 'ERD rõ tại C3 (Mu 8–12 Hz, Beta 18–24 Hz) khi nắm tay phải.',
-    consentedProfessionals: [
-      {
-        userId: 'seed-dr-minh',
-        username: 'dr_minh',
-        displayName: 'BS. CKII Nguyễn Văn Minh',
-        title: 'Bác sĩ Chuyên khoa II Thần kinh',
-        specialty: 'Thần kinh học lâm sàng',
-        grantedAt: '2026-11-04T09:20:00.000Z',
-      },
-      {
-        userId: 'seed-prof-lan',
-        username: 'prof_lan',
-        displayName: 'PGS. TS. Trần Mai Lan',
-        title: 'Phó Giáo sư, Trưởng phòng thí nghiệm BCI',
-        specialty: 'Khoa học thần kinh tính toán',
-        grantedAt: '2026-11-04T09:25:00.000Z',
-      },
-    ],
-    accessHistory: [
-      {
-        id: 'hist-01',
-        action: 'DATASET_REGISTERED',
-        actorUsername: 'hoa_health',
-        actorDisplayName: 'Nguyễn Thanh Hoa',
-        timestamp: '2026-11-04T09:15:00.000Z',
-        note: 'Tải lên bản ghi điện não đồ cá nhân (8 kênh, 250 Hz)',
-      },
-      {
-        id: 'hist-02',
-        action: 'CONSENT_GRANTED',
-        actorUsername: 'hoa_health',
-        actorDisplayName: 'Nguyễn Thanh Hoa',
-        targetProfessional: 'BS. CKII Nguyễn Văn Minh (@dr_minh)',
-        timestamp: '2026-11-04T09:20:00.000Z',
-        note: 'Chủ sở hữu dữ liệu cấp quyền đọc bản ghi lâm sàng',
-      },
-    ],
-  },
-  {
-    id: 'rec-02',
-    ownerId: 'seed-owner-hoa',
-    ownerUsername: 'hoa_health',
-    patientCode: 'BN-****29 (Ẩn danh)',
-    title: 'Theo dõi sóng chậm ban đêm',
-    date: '31/10/2026 22:40',
-    duration: '45 phút',
-    samplingRate: '500 Hz',
-    channelsCount: 16,
-    montage: '10-20 lưỡng cực',
-    filter: '0.1 - 100 Hz · Notch 50 Hz',
-    status: 'REVIEW_PENDING',
-    clinicalNote:
-      'Ghi nhận biến động biên độ sóng chậm rải rác trong bản ghi ban đêm — cần bác sĩ đối chiếu lâm sàng.',
-    consentedProfessionals: [
-      {
-        userId: 'seed-dr-minh',
-        username: 'dr_minh',
-        displayName: 'BS. CKII Nguyễn Văn Minh',
-        title: 'Bác sĩ Chuyên khoa II Thần kinh',
-        specialty: 'Thần kinh học lâm sàng',
-        grantedAt: '2026-10-31T22:45:00.000Z',
-      },
-    ],
-    accessHistory: [
-      {
-        id: 'hist-03',
-        action: 'CONSENT_GRANTED',
-        actorUsername: 'hoa_health',
-        actorDisplayName: 'Nguyễn Thanh Hoa',
-        targetProfessional: 'BS. CKII Nguyễn Văn Minh (@dr_minh)',
-        timestamp: '2026-10-31T22:45:00.000Z',
-        note: 'Cấp quyền riêng cho BS. Nguyễn Văn Minh xem và đánh giá bản ghi ban đêm',
-      },
-    ],
-  },
-];
-
-const EEG_CHANNELS = [
-  {
-    name: 'F3',
-    region: 'Trán trái',
-    impedance: 'Chưa có dữ liệu trở kháng',
-    measurementStatus: 'Mở trên Trạm qEEG để tính phổ',
-  },
-  {
-    name: 'F4',
-    region: 'Trán phải',
-    impedance: 'Chưa có dữ liệu trở kháng',
-    measurementStatus: 'Mở trên Trạm qEEG để tính phổ',
-  },
-  {
-    name: 'C3',
-    region: 'Trung tâm trái',
-    impedance: 'Chưa có dữ liệu trở kháng',
-    measurementStatus: 'Mở trên Trạm qEEG để tính phổ',
-  },
-  {
-    name: 'C4',
-    region: 'Trung tâm phải',
-    impedance: 'Chưa có dữ liệu trở kháng',
-    measurementStatus: 'Mở trên Trạm qEEG để tính phổ',
-  },
-  {
-    name: 'O1',
-    region: 'Chẩm trái',
-    impedance: 'Chưa có dữ liệu trở kháng',
-    measurementStatus: 'Mở trên Trạm qEEG để tính phổ',
-  },
-  {
-    name: 'O2',
-    region: 'Chẩm phải',
-    impedance: 'Chưa có dữ liệu trở kháng',
-    measurementStatus: 'Mở trên Trạm qEEG để tính phổ',
-  },
-  {
-    name: 'T3',
-    region: 'Thái dương trái (tham chiếu mở rộng)',
-    impedance: 'Chưa có dữ liệu trở kháng',
-    measurementStatus: 'Không có trong cấu hình 6 kênh mặc định',
-  },
-  {
-    name: 'T4',
-    region: 'Thái dương phải (tham chiếu mở rộng)',
-    impedance: 'Chưa có dữ liệu trở kháng',
-    measurementStatus: 'Không có trong cấu hình 6 kênh mặc định',
-  },
-];
-
-/** Builds deterministic 8-channel [Sóng xem trước minh họa] waveforms for a personal EEG record. */
-function buildPreviewWaveformForDataset(rec: EegDatasetRecord) {
-  const nPts = 300; // 5 seconds at 60 Hz display
-  const time = Array.from({ length: nPts }, (_, i) => Number(((i / (nPts - 1)) * 5).toFixed(3)));
-  const channels = ['F3', 'F4', 'C3', 'C4', 'O1', 'O2', 'T3', 'T4'];
-  const isSleepOrPending = rec.status === 'REVIEW_PENDING' || /giấc ngủ|động kinh/i.test(rec.title);
-  const seedShift = rec.id.split('').reduce((acc, ch) => acc + ch.charCodeAt(0), 0) % 7;
-
-  const filtered: Record<string, number[]> = {};
-  const raw: Record<string, number[]> = {};
-
-  channels.forEach((ch, chIdx) => {
-    const fArr: number[] = [];
-    const rArr: number[] = [];
-    for (let i = 0; i < nPts; i++) {
-      const t = time[i]!;
-      const alphaAmp = ch.startsWith('O') ? 26 : ch.startsWith('C') ? 14 : 9;
-      const slowAmp = isSleepOrPending ? (chIdx % 2 === 0 ? 34 : 20) : 7;
-      const clean =
-        slowAmp * Math.sin(2 * Math.PI * (isSleepOrPending ? 2.1 : 1.4) * t + chIdx * 0.7 + seedShift) +
-        alphaAmp * Math.sin(2 * Math.PI * 10.1 * t + chIdx * 0.4) +
-        8 * Math.sin(2 * Math.PI * 18.5 * t + chIdx * 1.1);
-      const powerline = 6.5 * Math.sin(2 * Math.PI * 50 * t + chIdx);
-      fArr.push(Number(clean.toFixed(2)));
-      rArr.push(Number((clean + powerline).toFixed(2)));
-    }
-    filtered[ch] = fArr;
-    raw[ch] = rArr;
-  });
-
-  return { time, channels, raw, filtered };
-}
-
 function resolveInitialTab(searchParams: URLSearchParams, isProfessional: boolean): HubTab {
   const tab = searchParams.get('tab');
-  if (tab === 'qeeg' || tab === 'personal' || tab === 'device') {
+  if (tab === 'review' || tab === 'qeeg' || tab === 'personal' || tab === 'device') {
     return tab;
   }
   if (isProfessional && (tab === 'databank' || tab === 'neural-db')) {
@@ -249,8 +71,10 @@ export function EEGHubPage() {
   );
 
   // Personal EEG Datasets & Consent state (Tab 2)
-  const [recordings, setRecordings] = useState<EegDatasetRecord[]>(FALLBACK_RECORDINGS);
-  const [selectedRecId, setSelectedRecId] = useState<string>(recParam || 'rec-01');
+  const [recordings, setRecordings] = useState<EegDatasetRecord[]>([]);
+  const [loadState, setLoadState] = useState<'loading' | 'ready' | 'failed'>('loading');
+  const [retry, setRetry] = useState(0);
+  const [selectedRecId, setSelectedRecId] = useState<string>(recParam || '');
   const [consentTargetUsername, setConsentTargetUsername] = useState('');
   const [consentBusy, setConsentBusy] = useState(false);
   const [consentFeedback, setConsentFeedback] = useState<{
@@ -277,7 +101,7 @@ export function EEGHubPage() {
 
   useEffect(() => {
     const tabParam = searchParams.get('tab');
-    if (tabParam === 'qeeg' || tabParam === 'personal' || tabParam === 'device') {
+    if (tabParam === 'review' || tabParam === 'qeeg' || tabParam === 'personal' || tabParam === 'device') {
       setActiveTab(tabParam);
     } else if (isProfessional && (tabParam === 'databank' || tabParam === 'neural-db')) {
       setActiveTab(tabParam);
@@ -309,10 +133,15 @@ export function EEGHubPage() {
   useEffect(() => {
     if (!user) return;
     let active = true;
+    setRecordings([]);
+    setLoadState('loading');
+    setConsentFeedback(null);
+    setConsentTargetUsername('');
 
     fetchDatasetsDeduplicated(user.id, isWorkspaceView)
       .then((res) => {
         if (!active) return;
+        setLoadState('ready');
         setRecordings(res.datasets);
         if (res.datasets.length > 0) {
           setSelectedRecId((prev) =>
@@ -321,13 +150,13 @@ export function EEGHubPage() {
         }
       })
       .catch(() => {
-        // Retain fallback records when offline
+        if (active) setLoadState('failed');
       });
 
     return () => {
       active = false;
     };
-  }, [user, isWorkspaceView]);
+  }, [user, isWorkspaceView, retry]);
 
   const switchTab = (nextTab: HubTab) => {
     setActiveTab(nextTab);
@@ -337,12 +166,10 @@ export function EEGHubPage() {
   };
 
   const selectedRec =
-    recordings.find((r) => r.id === selectedRecId) ?? recordings[0] ?? FALLBACK_RECORDINGS[0]!;
+    recordings.find((r) => r.id === selectedRecId) ?? recordings[0];
   const isOwnerOfSelected = Boolean(
-    user && (selectedRec.ownerId === user.id || selectedRec.ownerUsername === user.username),
+    selectedRec && user && (selectedRec.ownerId === user.id || selectedRec.ownerUsername === user.username),
   );
-  const previewWaveform = useMemo(() => buildPreviewWaveformForDataset(selectedRec), [selectedRec]);
-
   const handleCreateDataset = async (e: FormEvent) => {
     e.preventDefault();
     if (!newTitle.trim() || newTitle.trim().length < 3) {
@@ -387,38 +214,22 @@ export function EEGHubPage() {
   };
 
   const handleExportDataset = () => {
-    const csvRows = [
-      ['Dataset ID', 'Patient Code', 'Title', 'Sampling Rate', 'Channels', 'Owner', 'Status'],
-      [
-        selectedRec.id,
-        selectedRec.patientCode,
-        `"${selectedRec.title.replace(/"/g, '""')}"`,
-        selectedRec.samplingRate,
-        String(selectedRec.channelsCount),
-        selectedRec.ownerUsername,
-        selectedRec.status,
-      ],
-      [],
-      ['Channel', 'Region', 'Impedance', 'Measurement Status'],
-      ...EEG_CHANNELS.map((ch) => [
-        ch.name,
-        ch.region,
-        ch.impedance,
-        ch.measurementStatus,
-      ]),
-    ];
-    triggerCsvDownload(`neurolink-eeg-${selectedRec.id}.csv`, csvRows.map((r) => r.join(',')).join('\n'));
-    setConsentFeedback({
-      tone: 'success',
-      text: isProfessional
-        ? `Đã xuất tệp dữ liệu ${selectedRec.id} (CSV chuẩn 10-20) thành công.`
-        : `Đã tải xuống tệp dữ liệu "${selectedRec.title}" để gửi bác sĩ.`,
-    });
+    if (!selectedRec) return;
+    const escapeCell = (value: string) => {
+      const safe = /^[\s]*[=+@-]/.test(value) ? "'" + value : value;
+      return '"' + safe.replace(/"/g, '""') + '"';
+    };
+    const row = [selectedRec.id, selectedRec.patientCode, selectedRec.title, selectedRec.samplingRate,
+      String(selectedRec.channelsCount), selectedRec.ownerUsername, selectedRec.status];
+    triggerCsvDownload('neurolink-metadata-' + selectedRec.id + '.csv',
+      'Dataset ID,Patient Code,Title,Sampling Rate,Channels,Owner,Status\n' + row.map(escapeCell).join(','));
+    setConsentFeedback({ tone: 'success', text: 'Đã xuất thông tin hồ sơ. Tệp này không chứa mẫu sóng EEG.' });
   };
 
   const handleGrantConsent = async (usernameToGrant: string) => {
     const clean = usernameToGrant.trim().replace(/^@/, '');
     if (!clean) return;
+    if (!selectedRec) return;
     setConsentBusy(true);
     setConsentFeedback(null);
     try {
@@ -442,6 +253,7 @@ export function EEGHubPage() {
   };
 
   const handleRevokeConsent = async (usernameToRevoke: string) => {
+    if (!selectedRec) return;
     setConsentBusy(true);
     setConsentFeedback(null);
     try {
@@ -464,6 +276,7 @@ export function EEGHubPage() {
   const allTabs: { id: HubTab; label: string }[] = isProfessional
     ? [
         { id: 'qeeg', label: 'Đo & Đọc kết quả' },
+        { id: 'review', label: 'AI 8 kênh' },
         { id: 'personal', label: 'Hồ sơ đã lưu' },
         { id: 'device', label: 'Thiết bị' },
         { id: 'databank', label: 'Kho Dữ liệu' },
@@ -471,6 +284,7 @@ export function EEGHubPage() {
       ]
     : [
         { id: 'qeeg', label: 'Kiểm tra sóng não' },
+        { id: 'review', label: 'AI 8 kênh' },
         { id: 'personal', label: 'Lịch sử đã lưu' },
         { id: 'device', label: 'Thiết bị đo' },
       ];
@@ -527,10 +341,12 @@ export function EEGHubPage() {
                 size="xs"
                 variant="outline"
                 onClick={handleExportDataset}
+                disabled={!selectedRec}
+                title="Chỉ gồm thông tin hồ sơ, không có mẫu sóng EEG"
                 className="border-[#DCE6DF] text-[#262624] hover:bg-[#F5FAF7] text-xs"
                 icon={<Download className="size-3.5 text-[#575652]" aria-hidden />}
               >
-                {isProfessional ? 'Xuất CSV' : 'Tải tệp gửi bác sĩ'}
+                Xuất thông tin hồ sơ
               </Button>
               <Button
                 type="button"
@@ -574,6 +390,7 @@ export function EEGHubPage() {
 
       <ErrorBoundary compact resetKey={activeTab} label="Khu vực hiển thị EEG">
         {/* TAB 1: qEEG Studio (Physician) / Abstracted Patient View (General User) */}
+      {activeTab === 'review' && <RecordingReview api={api} />}
       {activeTab === 'qeeg' && (
         <QeegStudioPanel
           isProfessional={isProfessional}
@@ -707,6 +524,14 @@ export function EEGHubPage() {
             </div>
           )}
 
+          {!selectedRec && (
+            <div className="rounded-xl bg-white p-5 text-sm" role="status">
+              {loadState === 'loading' ? 'Đang tải hồ sơ…' : loadState === 'failed' ? (
+                <>Chưa tải được hồ sơ. <button type="button" className="underline" onClick={() => setRetry(n => n + 1)}>Thử lại</button></>
+              ) : 'Chưa có bản ghi nào trong mục này.'}
+            </div>
+          )}
+          {selectedRec && <>
           {/* Recordings List / Table */}
           {isProfessional ? (
             <Card className="p-0 overflow-hidden border-[#DCE6DF]">
@@ -822,14 +647,7 @@ export function EEGHubPage() {
             <div className="lg:col-span-8 min-w-0 space-y-3">
               {isProfessional ? (
                 <>
-                  <BrainWaveformViewer
-                    waveforms={previewWaveform}
-                    samplingRateHz={parseInt(selectedRec.samplingRate, 10) || 250}
-                    isProfessional={true}
-                    title={`${selectedRec.patientCode} · [Sóng xem trước minh họa]`}
-                    subtitle={`[Sóng xem trước minh họa] · ${selectedRec.channelsCount} kênh · ${selectedRec.samplingRate} · ${selectedRec.montage}`}
-                  />
-
+                  <p className="text-sm">{selectedRec.title} · {selectedRec.channelsCount} kênh · {selectedRec.montage}</p>
                   <div className="rounded-xl border border-[#DCE6DF] bg-[#F5FAF7] px-4 py-3 text-xs sm:text-sm text-[#262624]">
                     <span className="font-semibold text-[#141413] mr-1.5">Nhận xét:</span>
                     {selectedRec.clinicalNote}
@@ -860,62 +678,9 @@ export function EEGHubPage() {
                     </div>
                   </Card>
 
-                  <details className="group rounded-2xl border border-[#DCE6DF] bg-white overflow-hidden">
-                    <summary className="list-none cursor-pointer px-4 py-3 flex items-center justify-between gap-2 hover:bg-[#F5FAF7] transition-colors text-xs font-semibold text-[#141413]">
-                      <span className="inline-flex items-center gap-2">
-                        <Activity className="size-4 text-[#15803D]" aria-hidden />
-                        <span>Xem hình ảnh sóng não minh họa (không bắt buộc)</span>
-                      </span>
-                      <ChevronDown className="size-4 text-[#6E6D68] transition-transform group-open:rotate-180" aria-hidden />
-                    </summary>
-                    <div className="border-t border-[#DCE6DF] p-3.5 bg-[#FAFDFB]">
-                      <BrainWaveformViewer
-                        waveforms={previewWaveform}
-                        samplingRateHz={parseInt(selectedRec.samplingRate, 10) || 250}
-                        isProfessional={false}
-                        hideInternalHeader={true}
-                        title={selectedRec.title}
-                        subtitle="Hình ảnh tham khảo — bác sĩ sẽ xem dữ liệu gốc chi tiết"
-                      />
-                    </div>
-                  </details>
                 </>
               )}
-
-              {isProfessional && (
-                <details className="rounded-xl border border-[#DCE6DF] bg-white">
-                  <summary className="cursor-pointer px-4 py-2.5 text-xs font-semibold text-[#141413]">
-                    Thông tin đạo trình &amp; trở kháng ({selectedRec.channelsCount} kênh · {selectedRec.montage}) ▾
-                  </summary>
-                  <div
-                    tabIndex={0}
-                    role="region"
-                    aria-label="Bảng thông tin đạo trình và trạng thái trở kháng"
-                    className="overflow-x-auto border-t border-[#DCE6DF] focus-visible:outline-2 focus-visible:outline-[#16A34A]"
-                  >
-                    <table className="w-full text-left border-collapse text-xs">
-                      <thead>
-                        <tr className="border-b border-[#DCE6DF] bg-[#F5FAF7] text-[11px] font-semibold uppercase tracking-wider text-[#6E6D68]">
-                          <th className="py-2 px-3">Đạo trình</th>
-                          <th className="py-2 px-3">Vùng giải phẫu</th>
-                          <th className="py-2 px-3">Trở kháng</th>
-                          <th className="py-2 px-3">Trạng thái dữ liệu</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-[#DCE6DF]">
-                        {EEG_CHANNELS.map((ch) => (
-                          <tr key={ch.name} className="hover:bg-[#F5FAF7]">
-                            <td className="py-2 px-3 font-mono font-semibold text-[#141413]">{ch.name}</td>
-                            <td className="py-2 px-3 text-[#575652]">{ch.region}</td>
-                            <td className="py-2 px-3 text-[#6E6D68]">{ch.impedance}</td>
-                            <td className="py-2 px-3 text-[#575652]">{ch.measurementStatus}</td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                </details>
-              )}
+              <p className="text-xs text-[#575652]">Hồ sơ này chỉ hiển thị thông tin và ghi chú. Để kiểm tra sóng 8 kênh, hãy mở mục <button type="button" className="underline" onClick={() => switchTab('review')}>AI 8 kênh</button> và chọn CSV gốc.</p>
             </div>
 
             {/* Right Sidebar: Single Consent & Info Card + Collapsed PSD & History */}
@@ -1067,6 +832,7 @@ export function EEGHubPage() {
               </details>
             </div>
           </div>
+          </>}
         </div>
       )}
 
